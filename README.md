@@ -54,6 +54,14 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 4. Paste your API key and click **Save** (stored locally in `.env`).
 5. Click **▶ Start** to begin live subtitles and translation.
 
+### Troubleshooting
+
+#### No subtitles appear when playing YouTube / browser / meeting audio
+1. **Windows Master Mute is ON (🔇)**: Windows WASAPI Loopback captures audio *after* the system master volume/mute control. If Windows output is muted, the captured signal is silent (`0`). **Unmute Windows** (or plug in headphones) and ensure the browser tab is not muted.
+2. **Want silent mode (no speaker sound) while still capturing subtitles?**: Install a free virtual audio device such as [VB-Cable](https://vb-audio.com/Cable/), set your Windows or browser output to `CABLE Input` (your physical speakers stay completely silent), and select `CABLE Input [Loopback]` in **⚙ Settings → Audio Source**.
+3. **Switched between Speakers / Headphones / Bluetooth mid-session**: Click **⏹ Stop → ▶ Start** so the app re-detects your current default output device, or pick it manually in **⚙ Settings → Audio Source**.
+4. **Browser routed to a different device in Windows Volume Mixer**: Check **Windows Settings → System → Sound → Volume mixer** and make sure your browser or meeting app outputs to the same device selected in **⚙ Settings**.
+
 ---
 
 ## 繁體中文
@@ -105,3 +113,11 @@ python -m venv .venv
 3. 選擇 **AI 供應商**（`Google Gemini`、`OpenAI (GPT)` 或 `Anthropic (Claude)`）與對應 **模型**。
 4. 貼上你的 API Key 並按下 **Save**（會儲存於本機 `.env`，不會被上傳至 Git）。
 5. 點擊 **▶ 開始** 即可開始擷取系統音訊並顯示即時雙語字幕。
+
+### 常見問題與排除（Troubleshooting）
+
+#### 播放 YouTube / 瀏覽器 / 會議聲音時沒有出現字幕
+1. **Windows 系統主喇叭處於靜音（🔇）**：Windows WASAPI Loopback 是在系統套用主音量與主靜音**之後**才擷取訊號；一旦右下角喇叭打叉靜音，程式收到的音源會全為 `0`。請先**解除 Windows 主喇叭靜音**（或插上耳機），並確認瀏覽器分頁本身沒有靜音。
+2. **希望電腦完全安靜不出聲、但照樣擷取字幕**：可安裝免費虛擬音效卡 [VB-Cable](https://vb-audio.com/Cable/)，將 Windows（或瀏覽器）輸出切到 `CABLE Input`（實體喇叭不會出聲），再到工具的 **⚙ 設定 → 擷取音訊來源** 選取 `CABLE Input [Loopback]`，即可在無聲狀態下滿音量擷取字幕。
+3. **翻譯中途切換了輸出裝置（喇叭 ↔ 耳機／藍牙）**：按一下 **⏹ 停止 → ▶ 開始** 重新偵測目前預設輸出裝置，或在 **⚙ 設定 → 擷取音訊來源** 手動切換。
+4. **瀏覽器在音量混音程式被指定到不同裝置**：請檢查 **Windows 設定 → 系統 → 音效 → 音量混音程式**，確認瀏覽器或會議軟體的輸出裝置與本工具設定的擷取來源一致。
