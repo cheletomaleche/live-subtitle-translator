@@ -1,46 +1,93 @@
 # Live Meeting Subtitle Translator | 即時會議翻譯字幕工具
 
+[English](#english) | [繁體中文](#繁體中文)
+
+---
+
+## English
+
 A system-level, cross-platform real-time bilingual subtitle overlay for **Zoom, Microsoft Teams, Google Meet, browsers, YouTube**, or any Windows audio source.
 
-Captures system output audio via **Windows WASAPI Loopback** (no plugins or virtual cables needed) and supports **Google Gemini Live API**, **OpenAI (GPT)**, and **Anthropic (Claude)** with a switchable **English / 繁體中文** UI.
+It captures system output audio directly via **Windows WASAPI Loopback** (no browser extensions or virtual audio cables required) and supports **Google Gemini Live API**, **OpenAI (GPT)**, and **Anthropic (Claude)** with a switchable **English / Traditional Chinese** interface.
 
----
+### Features
 
-## Features / 功能特色
-
-- **Multi-Provider AI Support / 支援多家 AI 供應商**：
+- **Multi-Provider AI Support**:
   - **Google Gemini** (`GEMINI_API_KEY`): Native low-latency audio streaming via Gemini Live API (`gemini-3.8-live`, `gemini-4-live`, `gemini-4-live-translate`, etc.)
   - **OpenAI (GPT)** (`OPENAI_API_KEY`): `gpt-4o-mini-transcribe` STT + streaming GPT translation (`gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o`, `gpt-4.1`)
-  - **Anthropic (Claude)** (`ANTHROPIC_API_KEY`): Speech-to-Text (built-in free ASR, or OpenAI Whisper if `OPENAI_API_KEY` is also set) + streaming Claude translation (`claude-3-5-haiku-latest`, `claude-sonnet-4-20250514`, `claude-3-7-sonnet-latest`)
-- **Bilingual UI / 中英介面自由切換**：Switch between **English** and **繁體中文** instantly in Settings (`⚙ Settings / 設定`).
-- **OS-Level Audio Capture / 跨平台免插件**：Works with Zoom, Teams, Google Meet, Discord, YouTube, and any Windows app via WASAPI Loopback.
-- **High-Contrast Floating Overlay / 高對比懸浮字幕視窗**：Always-on-top, translucent, draggable, resizable, with Minimize (`—`) and Maximize/Restore (`□`).
-- **Auto-Saved & Exportable Transcripts / 逐字稿自動備份與匯出**：Auto-saves every turn to `transcripts/transcript_YYYYMMDD_HHMMSS.md` and exports to **Markdown (`.md`)**, **Plain Text (`.txt`)**, or **SRT (`.srt`)**.
-- **Domain Glossary / 領域詞彙表**：Add custom acronyms, product names, or terminology to improve meeting translation accuracy.
+  - **Anthropic (Claude)** (`ANTHROPIC_API_KEY`): Speech-to-Text (built-in free ASR, or OpenAI Whisper if `OPENAI_API_KEY` is also configured) + streaming Claude translation (`claude-3-5-haiku-latest`, `claude-sonnet-4-20250514`, `claude-3-7-sonnet-latest`)
+- **Bilingual UI**: Switch between **English** and **繁體中文** instantly in **⚙ Settings**.
+- **OS-Level Audio Capture**: Works across Zoom, Teams, Google Meet, Discord, YouTube, and any Windows app via WASAPI Loopback.
+- **High-Contrast Floating Overlay**: Always-on-top, translucent, draggable, resizable, with Minimize (`—`) and Maximize/Restore (`□`) controls.
+- **Auto-Saved & Exportable Transcripts**: Auto-saves every utterance to `transcripts/transcript_YYYYMMDD_HHMMSS.md` and exports to **Markdown (`.md`)**, **Plain Text (`.txt`)**, or **SRT (`.srt`)**.
+- **Domain Glossary**: Add custom acronyms, product names, or terminology to improve translation accuracy.
 
----
+### Quick Start
 
-## Quick Start / 快速開始
-
-### 1. Setup Environment / 建立環境
+#### 1. Setup Environment
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
 ```
 
-### 2. Launch / 啟動程式
+#### 2. Launch
 
-Double-click **`start_translator.bat`** in File Explorer (no terminal window), or run:
+Double-click **`start_translator.bat`** in File Explorer (launches without a terminal window), or run:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
 ```
 
-### 3. Configure API Key / 設定金鑰
+#### 3. Configure API Key & Start
 
-Click **⚙ Settings / 設定** in the top bar:
-1. Choose **UI Language** (`English` or `繁體中文`).
-2. Select your **AI Provider** (`Google Gemini`, `OpenAI (GPT)`, or `Anthropic (Claude)`) and **Model**.
-3. Paste your API key and click **Save** (stored locally in `.env`).
-4. Click **▶ Start / ▶ 開始翻譯** to begin!
+1. Click **⚙ Settings** in the top bar.
+2. Choose your **UI Language** (`English` or `繁體中文`).
+3. Select your **AI Provider** (`Google Gemini`, `OpenAI (GPT)`, or `Anthropic (Claude)`) and **Model**.
+4. Paste your API key and click **Save** (stored locally in `.env`).
+5. Click **▶ Start** to begin live subtitles and translation.
+
+---
+
+## 繁體中文
+
+這是一款系統層級、跨平台的即時雙語字幕懸浮工具，適用於 **Zoom、Microsoft Teams、Google Meet、瀏覽器、YouTube** 或任何 Windows 音訊來源。
+
+透過 **Windows WASAPI Loopback** 直接擷取系統輸出音訊（不需安裝瀏覽器外掛或虛擬音效卡），並支援 **Google Gemini Live API**、**OpenAI (GPT)** 與 **Anthropic (Claude)**，同時提供 **繁體中文 / English** 雙語介面即時切換。
+
+### 功能特色
+
+- **支援多家 AI 供應商**：
+  - **Google Gemini**（`GEMINI_API_KEY`）：透過 Gemini Live API 原生低延遲音訊串流（支援 `gemini-3.8-live`、`gemini-4-live`、`gemini-4-live-translate` 等模型）
+  - **OpenAI (GPT)**（`OPENAI_API_KEY`）：採用 `gpt-4o-mini-transcribe` 語音轉文字 ＋ GPT 即時串流翻譯（支援 `gpt-4o-mini`、`gpt-4.1-mini`、`gpt-4o`、`gpt-4.1`）
+  - **Anthropic (Claude)**（`ANTHROPIC_API_KEY`）：內建免費語音辨識（若同時設定 `OPENAI_API_KEY` 則自動改用 OpenAI Whisper）＋ Claude 即時串流翻譯（支援 `claude-3-5-haiku-latest`、`claude-sonnet-4-20250514`、`claude-3-7-sonnet-latest`）
+- **中英介面自由切換**：在 **⚙ 設定** 中可隨時切換 **繁體中文** 與 **English** 介面。
+- **系統層級擷取、跨平台免外掛**：直接擷取系統輸出音訊，Zoom、Teams、Google Meet、Discord、YouTube 皆可直接使用。
+- **高對比懸浮字幕視窗**：置頂半透明視窗、可自由拖曳與調整大小，並附帶縮小至工作列（`—`）與放大／還原（`□`）按鈕；原文與譯文採高對比配色顯示。
+- **逐字稿自動備份與匯出**：每句完成皆會即時寫入 `transcripts/transcript_YYYYMMDD_HHMMSS.md` 防止遺失，並可隨時匯出為 **Markdown (`.md`)**、**純文字 (`.txt`)** 或 **SRT 字幕檔 (`.srt`)**。
+- **領域詞彙表（Glossary）**：可自訂專有名詞、公司縮寫或人名對照，大幅提升會議翻譯準確率。
+
+### 快速開始
+
+#### 1. 建立 Python 環境
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+```
+
+#### 2. 啟動程式
+
+直接於檔案總管雙擊 **`start_translator.bat`** 即可開啟（不會跳出黑色終端機視窗），或於終端機執行：
+
+```powershell
+.\.venv\Scripts\python.exe main.py
+```
+
+#### 3. 設定 API Key 並開始使用
+
+1. 點擊視窗右上角 **⚙ 設定**。
+2. 選擇 **介面語言**（`繁體中文` 或 `English`）。
+3. 選擇 **AI 供應商**（`Google Gemini`、`OpenAI (GPT)` 或 `Anthropic (Claude)`）與對應 **模型**。
+4. 貼上你的 API Key 並按下 **Save**（會儲存於本機 `.env`，不會被上傳至 Git）。
+5. 點擊 **▶ 開始** 即可開始擷取系統音訊並顯示即時雙語字幕。

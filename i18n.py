@@ -11,7 +11,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "zh-TW": {
         "window_title": "即時翻譯字幕 (Live Meeting Translator)",
         "header_title": "🎙️ 即時翻譯字幕",
-        "start_btn": "▶ 開始翻譯",
+        "start_btn": "▶ 開始",
         "stop_btn": "⏹ 停止",
         "export_btn": "💾 匯出紀錄",
         "export_tooltip": "將逐字稿與翻譯紀錄存檔為 Markdown / TXT / SRT",
@@ -20,7 +20,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "min_tooltip": "縮小至工作列",
         "max_tooltip": "放大 / 還原視窗",
         "close_tooltip": "關閉程式",
-        "welcome_hint": "點擊「▶ 開始翻譯」即可擷取 Zoom / Teams / 瀏覽器等任何系統音訊並即時顯示翻譯字幕。",
+        "welcome_hint": "點擊「▶ 開始」即可擷取 Zoom / Teams / 瀏覽器等任何系統音訊並即時顯示翻譯字幕。",
         "status_ready": "就緒 | {provider} ({model})",
         "status_need_key": "就緒（請先至 ⚙ 設定 輸入 {provider} API Key）",
         "status_connecting": "連線 {provider} ({model}) 中...",
