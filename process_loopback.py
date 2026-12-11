@@ -370,7 +370,7 @@ class ProcessLoopbackCapturer:
         target_app_name: str = "",
         silence_threshold: float = 0.0015,
         silence_hangover_sec: float = 0.45,
-        max_utterance_sec: float = 4.5,
+        max_utterance_sec: float = 12.0,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.target_pid = target_pid

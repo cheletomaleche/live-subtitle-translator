@@ -140,7 +140,7 @@ class WasapiLoopbackCapturer:
         device_index: int | None = None,
         silence_threshold: float = 0.0015,
         silence_hangover_sec: float = 0.45,
-        max_utterance_sec: float = 4.5,
+        max_utterance_sec: float = 12.0,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.device_index = device_index

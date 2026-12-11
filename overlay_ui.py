@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv, set_key
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QMouseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -312,10 +313,16 @@ class SubtitleOverlayWindow(QWidget):
 
         self._current_orig_buf = ""
         self._current_trans_buf = ""
+        self._segment_start_time: float | None = None
         self._history_html: list[str] = []
         self._transcript_entries: list[dict] = []
         self._session_start_time: datetime | None = None
         self._autosave_path: Path | None = None
+
+        self._segment_timer = QTimer(self)
+        self._segment_timer.setInterval(500)
+        self._segment_timer.timeout.connect(self._check_segment_timeout)
+        self._segment_timer.start()
 
         self._init_ui()
         self._connect_signals()
@@ -598,6 +605,7 @@ class SubtitleOverlayWindow(QWidget):
         self._transcript_entries.clear()
         self._current_orig_buf = ""
         self._current_trans_buf = ""
+        self._segment_start_time = None
         self._autosave_path = None
         self._session_start_time = None
         self.subtitle_view.clear()
@@ -820,17 +828,46 @@ class SubtitleOverlayWindow(QWidget):
             .replace("\n", "<br>")
         )
 
+    SENTENCE_ENDINGS = ("。", "！", "？", ".", "!", "?", "；", ";")
+    SEGMENT_SOFT_LIMIT_SEC = 12.0
+    SEGMENT_HARD_LIMIT_SEC = 20.0
+
+    def _mark_segment_active(self) -> None:
+        if self._segment_start_time is None:
+            self._segment_start_time = time.monotonic()
+
+    def _check_segment_timeout(self) -> None:
+        if self._segment_start_time is None:
+            return
+        if not self._current_orig_buf.strip() and not self._current_trans_buf.strip():
+            self._segment_start_time = None
+            return
+
+        elapsed = time.monotonic() - self._segment_start_time
+        if elapsed >= self.SEGMENT_HARD_LIMIT_SEC:
+            self._flush_current_turn()
+        elif elapsed >= self.SEGMENT_SOFT_LIMIT_SEC:
+            trans_tail = self._current_trans_buf.rstrip()
+            orig_tail = self._current_orig_buf.rstrip()
+            if trans_tail.endswith(self.SENTENCE_ENDINGS) or orig_tail.endswith(self.SENTENCE_ENDINGS):
+                self._flush_current_turn()
+
     def _handle_original(self, text: str) -> None:
+        self._mark_segment_active()
         self._current_orig_buf += text
         self._render_subtitles()
+        self._check_segment_timeout()
 
     def _handle_translated(self, text: str) -> None:
+        self._mark_segment_active()
         self._current_trans_buf += text
         self._render_subtitles()
+        self._check_segment_timeout()
 
     def _flush_current_turn(self) -> None:
         orig = self._current_orig_buf.strip()
         trans = self._current_trans_buf.strip()
+        self._segment_start_time = None
         if orig or trans:
             now = datetime.now()
             offset = (

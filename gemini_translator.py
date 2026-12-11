@@ -15,13 +15,13 @@ from audio_capture import WasapiLoopbackCapturer
 from process_loopback import ProcessLoopbackCapturer
 
 
-DEFAULT_MODEL = "gemini-3.8-live"
+DEFAULT_MODEL = "gemini-4-live"
 
 # (model_id, display_label, api_version, is_live_translate)
 MODEL_OPTIONS: list[tuple[str, str, str, bool]] = [
-    ("gemini-3.8-live", "gemini-3.8-live（預設・低延遲＋Glossary）", "v1beta", False),
-    ("gemini-4-live", "gemini-4-live（最新旗艦＋Glossary）", "v1beta", False),
+    ("gemini-4-live", "gemini-4-live（預設・最順暢＋Glossary）", "v1beta", False),
     ("gemini-4-live-translate", "gemini-4-live-translate（專用即時翻譯）", "v1alpha", True),
+    ("gemini-3.8-live", "gemini-3.8-live（低延遲＋Glossary）", "v1beta", False),
     ("gemini-3.5-live-translate-preview", "gemini-3.5-live-translate-preview（專用即時翻譯）", "v1alpha", True),
     ("gemini-3.1-flash-live-preview", "gemini-3.1-flash-live-preview（輕量快速）", "v1beta", False),
     ("gemini-2.5-flash-native-audio-latest", "gemini-2.5-flash-native-audio-latest", "v1beta", False),
@@ -154,6 +154,12 @@ class GeminiLiveTranslator:
             api_key=self.api_key,
             http_options={"api_version": api_ver},
         )
+        vad_config = types.RealtimeInputConfig(
+            automatic_activity_detection=types.AutomaticActivityDetection(
+                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                silence_duration_ms=300,
+            )
+        )
         if is_translate_model:
             config = types.LiveConnectConfig(
                 response_modalities=[types.Modality.AUDIO],
@@ -163,6 +169,7 @@ class GeminiLiveTranslator:
                 ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
                 output_audio_transcription=types.AudioTranscriptionConfig(),
+                realtime_input_config=vad_config,
             )
         else:
             config = types.LiveConnectConfig(
@@ -172,12 +179,7 @@ class GeminiLiveTranslator:
                 ),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
                 output_audio_transcription=types.AudioTranscriptionConfig(),
-                realtime_input_config=types.RealtimeInputConfig(
-                    automatic_activity_detection=types.AutomaticActivityDetection(
-                        end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
-                        silence_duration_ms=300,
-                    )
-                ),
+                realtime_input_config=vad_config,
                 context_window_compression=types.ContextWindowCompressionConfig(
                     sliding_window=types.SlidingWindow()
                 ),
