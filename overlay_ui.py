@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -41,7 +42,11 @@ from translators import (
 )
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
 ENV_PATH = BASE_DIR / ".env"
 TRANSCRIPTS_DIR = BASE_DIR / "transcripts"
 

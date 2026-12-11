@@ -24,6 +24,13 @@ It captures system output audio directly via **Windows WASAPI Loopback** (no bro
 
 ### Quick Start
 
+#### Option A: Download Windows `.exe` (No Python Required)
+
+1. Go to the **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** page and download `LiveMeetingTranslator.exe`.
+2. Double-click `LiveMeetingTranslator.exe` to launch, then follow **Step 3** below to enter your API key.
+
+#### Option B: Run from Python Source
+
 #### 1. Setup Environment
 
 ```powershell
@@ -68,6 +75,13 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 - **領域詞彙表（Glossary）**：可自訂專有名詞、公司縮寫或人名對照，大幅提升會議翻譯準確率。
 
 ### 快速開始
+
+#### 方式 A：直接下載 Windows `.exe`（免安裝 Python）
+
+1. 前往右側 **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** 頁面下載 `LiveMeetingTranslator.exe`。
+2. 直接雙擊執行，接著依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
+
+#### 方式 B：從 Python 原始碼執行
 
 #### 1. 建立 Python 環境
 
