@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from audio_capture import LoopbackDevice, list_loopback_devices
 from gemini_translator import LANGUAGE_OPTIONS
 from i18n import UI_LANGUAGES, tr
+from process_loopback import TargetApp, list_audio_target_apps
 from translators import (
     DEFAULT_MODEL_BY_PROVIDER,
     PROVIDER_ENV_MAP,
@@ -62,13 +63,14 @@ class SettingsDialog(QDialog):
         model: str,
         api_keys: dict[str, str],
         glossary: str,
-        selected_device_index: int | None,
+        selected_source: tuple[str, int | None, str],
         font_size: int,
     ) -> None:
         super().__init__(parent)
         self._ui_lang = ui_lang
         self._api_keys = dict(api_keys)
         self._current_provider = provider
+        self._selected_source = selected_source
 
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         self.setMinimumWidth(520)
@@ -132,11 +134,22 @@ class SettingsDialog(QDialog):
         self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
         self.form.addRow("", self.provider_note)
 
-        # Audio loopback device
+        # Audio source (System Loopback + Process Loopback apps/browsers)
         self.device_label = QLabel()
+        source_row = QHBoxLayout()
+        source_row.setSpacing(6)
         self.device_combo = QComboBox()
-        self._selected_device_index = selected_device_index
-        self.form.addRow(self.device_label, self.device_combo)
+        source_row.addWidget(self.device_combo, 1)
+        self.refresh_btn = QPushButton("🔄")
+        self.refresh_btn.setFixedWidth(34)
+        self.refresh_btn.clicked.connect(self._populate_devices)
+        source_row.addWidget(self.refresh_btn)
+        self.form.addRow(self.device_label, source_row)
+
+        self.loopback_note = QLabel()
+        self.loopback_note.setWordWrap(True)
+        self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
+        self.form.addRow("", self.loopback_note)
 
         # Font size
         self.font_label = QLabel()
@@ -187,16 +200,34 @@ class SettingsDialog(QDialog):
         self.api_key_input.setPlaceholderText(placeholders.get(provider, ""))
 
     def _populate_devices(self) -> None:
-        current_val = self.device_combo.currentData() if self.device_combo.count() else self._selected_device_index
+        current_val = self.device_combo.currentData() if self.device_combo.count() else self._selected_source
+        cur_mode, cur_id, _ = current_val if isinstance(current_val, tuple) else ("device", None, "")
+
         self.device_combo.clear()
-        self.device_combo.addItem(tr(self._ui_lang, "device_auto"), None)
-        devices: list[LoopbackDevice] = list_loopback_devices()
+        self.device_combo.addItem(tr(self._ui_lang, "device_auto"), ("device", None, ""))
+
         selected_row = 0
-        for idx, dev in enumerate(devices, start=1):
-            label = f"{dev.name}" + (tr(self._ui_lang, "device_default_tag") if dev.is_default else "")
-            self.device_combo.addItem(label, dev.index)
-            if current_val is not None and dev.index == current_val:
-                selected_row = idx
+        row_idx = 1
+
+        # 1. Running apps & browsers (Windows Process Loopback)
+        apps: list[TargetApp] = list_audio_target_apps()
+        app_prefix = tr(self._ui_lang, "app_prefix")
+        for app in apps:
+            label = f"{app_prefix}{app.display_label}"
+            self.device_combo.addItem(label, ("process", app.pid, app.exe_name))
+            if cur_mode == "process" and cur_id == app.pid:
+                selected_row = row_idx
+            row_idx += 1
+
+        # 2. System output devices (WASAPI Endpoint Loopback)
+        devices: list[LoopbackDevice] = list_loopback_devices()
+        for dev in devices:
+            label = f"🔊 {dev.name}" + (tr(self._ui_lang, "device_default_tag") if dev.is_default else "")
+            self.device_combo.addItem(label, ("device", dev.index, dev.name))
+            if cur_mode == "device" and cur_id is not None and dev.index == cur_id:
+                selected_row = row_idx
+            row_idx += 1
+
         self.device_combo.setCurrentIndex(selected_row)
 
     def _apply_labels(self) -> None:
@@ -210,6 +241,8 @@ class SettingsDialog(QDialog):
         self.model_label.setText(tr(lang, "label_model"))
         self.api_key_label.setText(tr(lang, "label_api_key", provider=provider_name))
         self.device_label.setText(tr(lang, "label_audio_source"))
+        self.refresh_btn.setToolTip(tr(lang, "refresh_sources_tooltip"))
+        self.loopback_note.setText(tr(lang, "process_loopback_note"))
         self.font_label.setText(tr(lang, "label_font_size"))
         self.glossary_label.setText(tr(lang, "label_glossary"))
         self.glossary_input.setPlaceholderText(tr(lang, "glossary_placeholder"))
@@ -269,6 +302,8 @@ class SubtitleOverlayWindow(QWidget):
         self.model: str = DEFAULT_MODEL_BY_PROVIDER[self.provider]
         self.glossary: str = ""
         self.device_index: int | None = None
+        self.target_pid: int | None = None
+        self.target_app_name: str = ""
         self.font_size: int = 18
 
         self._translator = None
@@ -525,6 +560,8 @@ class SubtitleOverlayWindow(QWidget):
             target_language_code=target_lang_code,
             glossary=self.glossary,
             device_index=self.device_index,
+            target_pid=self.target_pid,
+            target_app_name=self.target_app_name,
             openai_api_key_fallback=self.api_keys.get("openai", ""),
             on_original=self.sig_original.emit,
             on_translated=self.sig_translated.emit,
@@ -687,6 +724,11 @@ class SubtitleOverlayWindow(QWidget):
         self.status_label.setText(tr(lang, "status_exported", filename=path.name))
 
     def _open_settings(self) -> None:
+        current_source = (
+            ("process", self.target_pid, self.target_app_name)
+            if self.target_pid is not None
+            else ("device", self.device_index, "")
+        )
         dlg = SettingsDialog(
             self,
             ui_lang=self.ui_lang,
@@ -694,7 +736,7 @@ class SubtitleOverlayWindow(QWidget):
             model=self.model,
             api_keys=self.api_keys,
             glossary=self.glossary,
-            selected_device_index=self.device_index,
+            selected_source=current_source,
             font_size=self.font_size,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -702,7 +744,15 @@ class SubtitleOverlayWindow(QWidget):
             self.provider = dlg.provider_combo.currentData() or "gemini"
             self.model = dlg.model_combo.currentData() or DEFAULT_MODEL_BY_PROVIDER[self.provider]
             self.glossary = dlg.glossary_input.toPlainText().strip()
-            self.device_index = dlg.device_combo.currentData()
+            src_mode, src_id, src_name = dlg.device_combo.currentData() or ("device", None, "")
+            if src_mode == "process":
+                self.target_pid = src_id
+                self.target_app_name = src_name
+                self.device_index = None
+            else:
+                self.target_pid = None
+                self.target_app_name = ""
+                self.device_index = src_id
             self.font_size = dlg.font_spin.value()
             self.subtitle_view.setFont(QFont("Microsoft JhengHei UI", self.font_size))
 

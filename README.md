@@ -17,7 +17,7 @@ It captures system output audio directly via **Windows WASAPI Loopback** (no bro
   - **OpenAI (GPT)** (`OPENAI_API_KEY`): `gpt-4o-mini-transcribe` STT + streaming GPT translation (`gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o`, `gpt-4.1`)
   - **Anthropic (Claude)** (`ANTHROPIC_API_KEY`): Speech-to-Text (built-in free ASR, or OpenAI Whisper if `OPENAI_API_KEY` is also configured) + streaming Claude translation (`claude-3-5-haiku-latest`, `claude-sonnet-4-20250514`, `claude-3-7-sonnet-latest`)
 - **Bilingual UI**: Switch between **English** and **繁體中文** instantly in **⚙ Settings**.
-- **OS-Level Audio Capture**: Works across Zoom, Teams, Google Meet, Discord, YouTube, and any Windows app via WASAPI Loopback.
+- **OS-Level & Per-App Audio Capture (Process Loopback)**: Capture either overall system output OR target a specific app/browser (e.g., `brave.exe`, `chrome.exe`, `Zoom.exe`, `ms-teams.exe`) via Windows Process Loopback — isolates background noise and works even when **Windows Master Mute (🔇) is ON**!
 - **High-Contrast Floating Overlay**: Always-on-top, translucent, draggable, resizable, with Minimize (`—`) and Maximize/Restore (`□`) controls.
 - **Auto-Saved & Exportable Transcripts**: Auto-saves every utterance to `transcripts/transcript_YYYYMMDD_HHMMSS.md` and exports to **Markdown (`.md`)**, **Plain Text (`.txt`)**, or **SRT (`.srt`)**.
 - **Domain Glossary**: Add custom acronyms, product names, or terminology to improve translation accuracy.
@@ -77,7 +77,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
   - **OpenAI (GPT)**（`OPENAI_API_KEY`）：採用 `gpt-4o-mini-transcribe` 語音轉文字 ＋ GPT 即時串流翻譯（支援 `gpt-4o-mini`、`gpt-4.1-mini`、`gpt-4o`、`gpt-4.1`）
   - **Anthropic (Claude)**（`ANTHROPIC_API_KEY`）：內建免費語音辨識（若同時設定 `OPENAI_API_KEY` 則自動改用 OpenAI Whisper）＋ Claude 即時串流翻譯（支援 `claude-3-5-haiku-latest`、`claude-sonnet-4-20250514`、`claude-3-7-sonnet-latest`）
 - **中英介面自由切換**：在 **⚙ 設定** 中可隨時切換 **繁體中文** 與 **English** 介面。
-- **系統層級擷取、跨平台免外掛**：直接擷取系統輸出音訊，Zoom、Teams、Google Meet、Discord、YouTube 皆可直接使用。
+- **系統整體＋指定程式擷取（Process Loopback）**：支援擷取系統整體輸出，或直接指定單一程式／瀏覽器（如 `brave.exe`、`chrome.exe`、`Zoom.exe`、`ms-teams.exe`），徹底隔離系統通知音，且**即使 Windows 主喇叭靜音（🔇）依然可以擷取翻譯**！
 - **高對比懸浮字幕視窗**：置頂半透明視窗、可自由拖曳與調整大小，並附帶縮小至工作列（`—`）與放大／還原（`□`）按鈕；原文與譯文採高對比配色顯示。
 - **逐字稿自動備份與匯出**：每句完成皆會即時寫入 `transcripts/transcript_YYYYMMDD_HHMMSS.md` 防止遺失，並可隨時匯出為 **Markdown (`.md`)**、**純文字 (`.txt`)** 或 **SRT 字幕檔 (`.srt`)**。
 - **領域詞彙表（Glossary）**：可自訂專有名詞、公司縮寫或人名對照，大幅提升會議翻譯準確率。

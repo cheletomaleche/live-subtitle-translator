@@ -37,8 +37,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_audio_source": "擷取音訊來源:",
         "label_font_size": "字幕字體大小:",
         "label_glossary": "領域詞彙表 (Glossary):",
-        "device_auto": "自動偵測系統預設輸出 (Recommended)",
+        "device_auto": "🔊 系統預設輸出 (自動偵測)",
         "device_default_tag": " [預設]",
+        "app_prefix": "🎯 [指定程式] ",
+        "refresh_sources_tooltip": "重新掃描執行中的程式與音訊裝置",
+        "process_loopback_note": "提示：選取 🎯 [指定程式]（例如 Brave、Chrome、Zoom、Teams）可隔離雜音，且即使 Windows 主喇叭靜音 (🔇) 仍可擷取翻譯！",
         "glossary_placeholder": (
             "選填：輸入專有名詞、公司縮寫或人名對照，可大幅提升翻譯準確率\n"
             "例如：\nLatency = 延遲\nOKR = 目標與關鍵結果"
@@ -89,8 +92,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "label_audio_source": "Audio Source (Loopback):",
         "label_font_size": "Subtitle Font Size:",
         "label_glossary": "Domain Glossary:",
-        "device_auto": "Auto-detect Default System Output (Recommended)",
+        "device_auto": "🔊 Default System Output (Auto-detect)",
         "device_default_tag": " [Default]",
+        "app_prefix": "🎯 [App] ",
+        "refresh_sources_tooltip": "Rescan running apps, browsers, and audio devices",
+        "process_loopback_note": "Tip: Selecting a 🎯 [App] (e.g. Brave, Chrome, Zoom, Teams) isolates that app's audio and works even when Windows Master Mute (🔇) is ON!",
         "glossary_placeholder": (
             "Optional: Add domain terms, acronyms, or names to improve translation accuracy.\n"
             "Example:\nLatency = 延遲\nOKR = Objectives and Key Results"

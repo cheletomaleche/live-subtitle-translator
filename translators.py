@@ -14,6 +14,7 @@ import speech_recognition as sr
 import zhconv
 
 from audio_capture import TARGET_SAMPLE_RATE, WasapiLoopbackCapturer
+from process_loopback import ProcessLoopbackCapturer
 from gemini_translator import (
     DEFAULT_MODEL as GEMINI_DEFAULT_MODEL,
     MODEL_OPTIONS as GEMINI_MODEL_OPTIONS,
@@ -76,6 +77,8 @@ class _BufferedUtteranceTranslator:
         target_language_code: str = "zh-TW",
         glossary: str = "",
         device_index: int | None = None,
+        target_pid: int | None = None,
+        target_app_name: str = "",
         model: str = "",
         openai_api_key_fallback: str = "",
         on_original: Callable[[str], None] | None = None,
@@ -89,6 +92,8 @@ class _BufferedUtteranceTranslator:
         self.target_language_code = target_language_code
         self.glossary = glossary
         self.device_index = device_index
+        self.target_pid = target_pid
+        self.target_app_name = target_app_name
         self.model = model
         self.openai_api_key_fallback = openai_api_key_fallback
 
@@ -149,10 +154,17 @@ class _BufferedUtteranceTranslator:
         raise NotImplementedError
 
     def _run(self) -> None:
-        self._capturer = WasapiLoopbackCapturer(
-            device_index=self.device_index,
-            on_error=self._emit_error,
-        )
+        if self.target_pid is not None:
+            self._capturer = ProcessLoopbackCapturer(
+                target_pid=self.target_pid,
+                target_app_name=self.target_app_name,
+                on_error=self._emit_error,
+            )
+        else:
+            self._capturer = WasapiLoopbackCapturer(
+                device_index=self.device_index,
+                on_error=self._emit_error,
+            )
         self._capturer.start()
 
         # Wait briefly for device name to populate
@@ -324,6 +336,8 @@ def create_translator(
     target_language_code: str,
     glossary: str = "",
     device_index: int | None = None,
+    target_pid: int | None = None,
+    target_app_name: str = "",
     openai_api_key_fallback: str = "",
     on_original: Callable[[str], None] | None = None,
     on_translated: Callable[[str], None] | None = None,
@@ -338,6 +352,8 @@ def create_translator(
         target_language_code=target_language_code,
         glossary=glossary,
         device_index=device_index,
+        target_pid=target_pid,
+        target_app_name=target_app_name,
         model=model or DEFAULT_MODEL_BY_PROVIDER.get(provider, GEMINI_DEFAULT_MODEL),
         on_original=on_original,
         on_translated=on_translated,

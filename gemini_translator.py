@@ -12,6 +12,7 @@ from google import genai
 from google.genai import types
 
 from audio_capture import WasapiLoopbackCapturer
+from process_loopback import ProcessLoopbackCapturer
 
 
 DEFAULT_MODEL = "gemini-3.8-live"
@@ -80,6 +81,8 @@ class GeminiLiveTranslator:
         target_language_code: str = "zh-TW",
         glossary: str = "",
         device_index: int | None = None,
+        target_pid: int | None = None,
+        target_app_name: str = "",
         model: str = DEFAULT_MODEL,
         on_original: Callable[[str], None] | None = None,
         on_translated: Callable[[str], None] | None = None,
@@ -92,6 +95,8 @@ class GeminiLiveTranslator:
         self.target_language_code = target_language_code
         self.glossary = glossary
         self.device_index = device_index
+        self.target_pid = target_pid
+        self.target_app_name = target_app_name
         self.model = model
 
         self.on_original = on_original
@@ -131,10 +136,17 @@ class GeminiLiveTranslator:
         asyncio.run(self._run_loop())
 
     async def _run_loop(self) -> None:
-        self._capturer = WasapiLoopbackCapturer(
-            device_index=self.device_index,
-            on_error=self._emit_error,
-        )
+        if self.target_pid is not None:
+            self._capturer = ProcessLoopbackCapturer(
+                target_pid=self.target_pid,
+                target_app_name=self.target_app_name,
+                on_error=self._emit_error,
+            )
+        else:
+            self._capturer = WasapiLoopbackCapturer(
+                device_index=self.device_index,
+                on_error=self._emit_error,
+            )
         self._capturer.start()
 
         api_ver, is_translate_model = MODEL_META.get(self.model, ("v1beta", False))
