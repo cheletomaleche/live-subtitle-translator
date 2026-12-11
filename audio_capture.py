@@ -1,14 +1,20 @@
-"""Windows WASAPI Loopback audio capture and 16kHz mono PCM resampling."""
+"""Windows WASAPI Loopback audio capture and 16kHz mono PCM resampling (zero-numpy)."""
 
 from __future__ import annotations
 
+import array
+import math
 import queue
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 
-import numpy as np
+try:
+    import audioop
+except ImportError:
+    audioop = None  # Python 3.13+ fallback uses stdlib array
+
 import pyaudiowpatch as pyaudio
 
 
@@ -58,29 +64,72 @@ def list_loopback_devices() -> list[LoopbackDevice]:
     return devices
 
 
-def _resample_to_16k_mono(audio_bytes: bytes, src_rate: int, src_channels: int) -> tuple[bytes, float]:
-    """Convert raw int16 PCM bytes to 16kHz mono int16 PCM bytes and return (pcm_bytes, rms)."""
-    samples = np.frombuffer(audio_bytes, dtype=np.int16)
-    if samples.size == 0:
-        return b"", 0.0
+def _downmix_to_mono_int16(audio_bytes: bytes, src_channels: int) -> bytes:
+    """Convert multi-channel int16 PCM bytes to mono int16 PCM bytes."""
+    if src_channels <= 1:
+        return audio_bytes
+    if src_channels == 2 and audioop is not None:
+        return audioop.tomono(audio_bytes, 2, 0.5, 0.5)
 
-    if src_channels > 1:
-        # Trim any incomplete frame and average channels to mono
-        usable = (samples.size // src_channels) * src_channels
-        mono = samples[:usable].reshape(-1, src_channels).astype(np.float32).mean(axis=1)
-    else:
-        mono = samples.astype(np.float32)
+    samples = array.array("h")
+    samples.frombytes(audio_bytes)
+    n_frames = len(samples) // src_channels
+    mono = array.array("h", [0] * n_frames)
+    for i in range(n_frames):
+        base = i * src_channels
+        total = 0
+        for c in range(src_channels):
+            total += samples[base + c]
+        mono[i] = total // src_channels
+    return mono.tobytes()
 
-    rms = float(np.sqrt(np.mean(np.square(mono)))) / 32768.0 if mono.size else 0.0
 
-    if src_rate != TARGET_SAMPLE_RATE and mono.size > 1:
-        target_len = max(1, int(round(mono.size * TARGET_SAMPLE_RATE / src_rate)))
-        x_old = np.linspace(0.0, 1.0, num=mono.size, endpoint=False)
-        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-        mono = np.interp(x_new, x_old, mono)
+def _resample_to_16k_mono(
+    audio_bytes: bytes,
+    src_rate: int,
+    src_channels: int,
+    ratecv_state=None,
+) -> tuple[bytes, float, object]:
+    """Convert raw int16 PCM bytes to 16kHz mono int16 PCM bytes and return (pcm_bytes, rms, new_state)."""
+    if not audio_bytes:
+        return b"", 0.0, ratecv_state
 
-    pcm16 = np.clip(np.round(mono), -32768, 32767).astype(np.int16)
-    return pcm16.tobytes(), rms
+    mono_bytes = _downmix_to_mono_int16(audio_bytes, src_channels)
+    if not mono_bytes:
+        return b"", 0.0, ratecv_state
+
+    if audioop is not None:
+        rms = audioop.rms(mono_bytes, 2) / 32768.0
+        if src_rate != TARGET_SAMPLE_RATE:
+            resampled, ratecv_state = audioop.ratecv(
+                mono_bytes, 2, 1, src_rate, TARGET_SAMPLE_RATE, ratecv_state
+            )
+            return resampled, rms, ratecv_state
+        return mono_bytes, rms, ratecv_state
+
+    # Pure-Python fallback (Python 3.13+ without audioop)
+    samples = array.array("h")
+    samples.frombytes(mono_bytes)
+    n = len(samples)
+    if n == 0:
+        return b"", 0.0, ratecv_state
+    rms = math.sqrt(sum(s * s for s in samples) / n) / 32768.0
+    if src_rate == TARGET_SAMPLE_RATE or n < 2:
+        return mono_bytes, rms, ratecv_state
+
+    target_len = max(1, int(round(n * TARGET_SAMPLE_RATE / src_rate)))
+    out = array.array("h", [0] * target_len)
+    scale = (n - 1) / max(1, target_len - 1)
+    for i in range(target_len):
+        pos = i * scale
+        idx = int(pos)
+        frac = pos - idx
+        if idx + 1 < n:
+            val = samples[idx] * (1.0 - frac) + samples[idx + 1] * frac
+        else:
+            val = samples[idx]
+        out[i] = max(-32768, min(32767, int(round(val))))
+    return out.tobytes(), rms, ratecv_state
 
 
 class WasapiLoopbackCapturer:
@@ -162,10 +211,13 @@ class WasapiLoopbackCapturer:
 
             speaking = False
             last_voice_time = 0.0
+            ratecv_state = None
 
             while not self._stop_event.is_set():
                 raw = stream.read(frames_per_buffer, exception_on_overflow=False)
-                pcm16, rms = _resample_to_16k_mono(raw, src_rate, src_channels)
+                pcm16, rms, ratecv_state = _resample_to_16k_mono(
+                    raw, src_rate, src_channels, ratecv_state
+                )
                 if not pcm16:
                     continue
 
@@ -179,7 +231,6 @@ class WasapiLoopbackCapturer:
                         self._put_item(pcm16)
                     else:
                         speaking = False
-                        # None signals end-of-speech turn for Hybrid VAD
                         self._put_item(None)
 
         except Exception as exc:
