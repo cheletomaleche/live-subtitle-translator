@@ -1,4 +1,4 @@
-"""Windows WASAPI Loopback audio capture and 16kHz mono PCM resampling (zero-numpy)."""
+"""Windows WASAPI Loopback audio capture and 16kHz mono PCM resampling (zero-numpy, callback mode)."""
 
 from __future__ import annotations
 
@@ -133,21 +133,23 @@ def _resample_to_16k_mono(
 
 
 class WasapiLoopbackCapturer:
-    """Captures system audio via WASAPI loopback and pushes 16kHz mono PCM chunks to a queue."""
+    """Captures system audio via non-blocking WASAPI loopback callback and emits 16kHz mono PCM chunks."""
 
     def __init__(
         self,
         device_index: int | None = None,
-        silence_threshold: float = 0.004,
+        silence_threshold: float = 0.0015,
         silence_hangover_sec: float = 0.45,
+        max_utterance_sec: float = 4.5,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.device_index = device_index
         self.silence_threshold = silence_threshold
         self.silence_hangover_sec = silence_hangover_sec
+        self.max_utterance_sec = max_utterance_sec
         self.on_error = on_error
 
-        self.audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=100)
+        self.audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=150)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self.active_device_name: str = ""
@@ -193,12 +195,55 @@ class WasapiLoopbackCapturer:
     def _run(self) -> None:
         p = pyaudio.PyAudio()
         stream = None
+        lock = threading.Lock()
+        state = {
+            "speaking": False,
+            "utterance_start": 0.0,
+            "last_voice_time": 0.0,
+            "ratecv_state": None,
+        }
+
         try:
             dev = self._resolve_device(p)
             self.active_device_name = dev.get("name", "Unknown Loopback")
             src_rate = int(dev.get("defaultSampleRate", 48000))
             src_channels = max(1, int(dev.get("maxInputChannels", 2)))
             frames_per_buffer = max(256, int(src_rate * CHUNK_DURATION_MS / 1000))
+
+            def _callback(in_data, frame_count, time_info, status_flags):
+                if self._stop_event.is_set():
+                    return (None, pyaudio.paComplete)
+                if not in_data:
+                    return (None, pyaudio.paContinue)
+
+                with lock:
+                    pcm16, rms, new_state = _resample_to_16k_mono(
+                        in_data, src_rate, src_channels, state["ratecv_state"]
+                    )
+                    state["ratecv_state"] = new_state
+                    if not pcm16:
+                        return (None, pyaudio.paContinue)
+
+                    now = time.monotonic()
+                    if rms >= self.silence_threshold:
+                        if not state["speaking"]:
+                            state["speaking"] = True
+                            state["utterance_start"] = now
+                        state["last_voice_time"] = now
+                        self._put_item(pcm16)
+
+                        # Flush periodically during continuous audio (e.g. YouTube with BGM)
+                        if now - state["utterance_start"] >= self.max_utterance_sec:
+                            state["speaking"] = False
+                            self._put_item(None)
+                    elif state["speaking"]:
+                        if now - state["last_voice_time"] <= self.silence_hangover_sec:
+                            self._put_item(pcm16)
+                        else:
+                            state["speaking"] = False
+                            self._put_item(None)
+
+                return (None, pyaudio.paContinue)
 
             stream = p.open(
                 format=pyaudio.paInt16,
@@ -207,31 +252,19 @@ class WasapiLoopbackCapturer:
                 frames_per_buffer=frames_per_buffer,
                 input=True,
                 input_device_index=dev["index"],
+                stream_callback=_callback,
             )
+            stream.start_stream()
 
-            speaking = False
-            last_voice_time = 0.0
-            ratecv_state = None
-
+            # Watchdog loop: triggers turn-end even when WASAPI stops delivering frames on silence
             while not self._stop_event.is_set():
-                raw = stream.read(frames_per_buffer, exception_on_overflow=False)
-                pcm16, rms, ratecv_state = _resample_to_16k_mono(
-                    raw, src_rate, src_channels, ratecv_state
-                )
-                if not pcm16:
-                    continue
-
-                now = time.monotonic()
-                if rms >= self.silence_threshold:
-                    speaking = True
-                    last_voice_time = now
-                    self._put_item(pcm16)
-                elif speaking:
-                    if now - last_voice_time <= self.silence_hangover_sec:
-                        self._put_item(pcm16)
-                    else:
-                        speaking = False
-                        self._put_item(None)
+                time.sleep(0.08)
+                with lock:
+                    if state["speaking"]:
+                        now = time.monotonic()
+                        if now - state["last_voice_time"] > self.silence_hangover_sec:
+                            state["speaking"] = False
+                            self._put_item(None)
 
         except Exception as exc:
             if self.on_error:

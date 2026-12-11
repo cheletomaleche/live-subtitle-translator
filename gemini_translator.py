@@ -224,28 +224,29 @@ class GeminiLiveTranslator:
         return text
 
     async def _receive_events(self, session) -> None:
-        async for response in session.receive():
-            if self._stop_event.is_set():
-                break
+        while not self._stop_event.is_set():
+            async for response in session.receive():
+                if self._stop_event.is_set():
+                    return
 
-            content = getattr(response, "server_content", None)
-            if not content:
-                continue
+                content = getattr(response, "server_content", None)
+                if not content:
+                    continue
 
-            if getattr(content, "input_transcription", None):
-                text = content.input_transcription.text
-                if text and self.on_original:
-                    self.on_original(text)
+                if getattr(content, "input_transcription", None):
+                    text = content.input_transcription.text
+                    if text and self.on_original:
+                        self.on_original(text)
 
-            if getattr(content, "output_transcription", None):
-                text = content.output_transcription.text
-                if text and self.on_translated:
-                    self.on_translated(self._normalize_output(text))
+                if getattr(content, "output_transcription", None):
+                    text = content.output_transcription.text
+                    if text and self.on_translated:
+                        self.on_translated(self._normalize_output(text))
 
-            if getattr(content, "model_turn", None) and content.model_turn.parts:
-                for part in content.model_turn.parts:
-                    if getattr(part, "text", None) and self.on_translated:
-                        self.on_translated(self._normalize_output(part.text))
+                if getattr(content, "model_turn", None) and content.model_turn.parts:
+                    for part in content.model_turn.parts:
+                        if getattr(part, "text", None) and self.on_translated:
+                            self.on_translated(self._normalize_output(part.text))
 
-            if getattr(content, "turn_complete", False) and self.on_turn_complete:
-                self.on_turn_complete()
+                if getattr(content, "turn_complete", False) and self.on_turn_complete:
+                    self.on_turn_complete()
