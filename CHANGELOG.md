@@ -2,6 +2,17 @@
 
 All notable changes to **Live Meeting Subtitle Translator** are documented in this file.
 
+## [v1.4.0] - 2026-12-14
+### Added
+- **賽博龐克預設主題（`⚡ 賽博龐克 (Neon Noir)`）**：
+  - 全新 `QPainter` 黑曜石玻璃 HUD 框體（深邃微光漸層、電光青 `#00f0ff` 與賽博洋紅 `#ff2a85` 環境光暈、3px 微掃描線、頂部漸層能量條、雙色 L 型 HUD 轉角括號與專屬青／黃斜線縮放把手 `ThemedSizeGrip`）。
+  - 主視窗配備電光青綠「開始」按鈕、賽博洋紅「停止」按鈕與螢光黃（`#fcee0a`）即時 Token 計數標籤；`[原文]`（電光冰青 `#7bf0ff`）與 `[譯文]`（賽博金黃 `#fde047`）維持完全相同字體大小，搭配左側發光導軌與 1px 霓虹分隔線，兼顧長時間會議舒適閱讀。
+  - 設定視窗與用量總覽 Dashboard 全面套用 Neon Noir 風格：新增 `SYS // CONFIG` HUD 標題列、五張彩色頂條統計卡片（含螢光黃「預估總費用 NT$」卡片）、八欄無裁切模型用量表、螢光黃主要儲存 CTA，以及自繪青色向量箭頭的 `ThemedComboBox`、`ThemedSpinBox` 與霓虹捲軸。
+  - 於 `i18n.py` 新增中英雙語主題名稱 `theme_neon_noir`（`⚡ 賽博龐克 (Neon Noir)` / `⚡ Cyberpunk (Neon Noir)`）。
+
+### Changed
+- **預設主題改為 `neon-noir`（完整保留原生深色／淺色面板）**：`overlay_ui.py` 預設與無效值備援主題改為 `neon-noir`（儲存於 `.env` `UI_THEME`）；原生 **🌙 深色 (Dark)** 與 **☀️ 淺色 (Light)** 面板與排版完全不受影響，可於 **⚙ 設定** 即時預覽與自由切換。
+
 ## [v1.3.1] - 2026-12-14
 ### Fixed
 - **修正 Gemini Live 模式 Token 重複計數**：改為追蹤每個 WebSocket session 的累計差值（delta），並在連線建立時記 `1` 次請求，避免計數器與請求數灌水。

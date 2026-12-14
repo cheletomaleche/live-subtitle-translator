@@ -9,8 +9,19 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv, set_key
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QLinearGradient,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -28,6 +39,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizeGrip,
     QSpinBox,
+    QStyle,
+    QStyleOption,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -59,9 +72,462 @@ BASE_DIR = (
 ENV_PATH = BASE_DIR / ".env"
 TRANSCRIPTS_DIR = BASE_DIR / "transcripts"
 USAGE_STATS_PATH = BASE_DIR / "usage_stats.json"
+DEFAULT_THEME = "neon-noir"
+VALID_THEMES = {"dark", "light", "neon-noir"}
+
+
+def _paint_neon_noir_chassis(
+    p: QPainter,
+    width: int,
+    height: int,
+    radius: float = 10.0,
+    bracket_len: float = 16.0,
+    margin: float = 3.0,
+    fill_void: bool = False,
+    glass_alpha: int = 238,
+) -> None:
+    """Paint Concept A (Neon Noir) obsidian glass HUD frame with dual-color brackets."""
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    w, h = float(width), float(height)
+    if fill_void:
+        p.fillRect(0, 0, width, height, QColor("#04060c"))
+
+    rect = QRectF(margin, margin, max(1.0, w - 2 * margin), max(1.0, h - 2 * margin))
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+
+    # 1. Outer soft neon aura halo
+    for spread, alpha in ((2.2, 28), (1.1, 54)):
+        glow_rect = rect.adjusted(-spread, -spread, spread, spread)
+        glow_path = QPainterPath()
+        glow_path.addRoundedRect(glow_rect, radius + spread, radius + spread)
+        grad_glow = QLinearGradient(0, 0, w, h)
+        grad_glow.setColorAt(0.0, QColor(0, 240, 255, alpha))
+        grad_glow.setColorAt(0.55, QColor(124, 58, 237, int(alpha * 0.6)))
+        grad_glow.setColorAt(1.0, QColor(255, 42, 133, alpha))
+        p.setPen(QPen(QBrush(grad_glow), 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(glow_path)
+
+    # 2. Deep midnight obsidian glass gradient + ambient cyan/magenta bloom + micro-scanlines
+    p.save()
+    p.setClipPath(path)
+
+    base_grad = QLinearGradient(0, 0, w, h)
+    base_grad.setColorAt(0.0, QColor(8, 11, 20, glass_alpha))
+    base_grad.setColorAt(0.5, QColor(7, 9, 15, glass_alpha))
+    base_grad.setColorAt(1.0, QColor(12, 9, 22, glass_alpha))
+    p.fillPath(path, base_grad)
+
+    cyan_bloom = QRadialGradient(QPointF(w * 0.14, h * 0.08), max(1.0, w * 0.45))
+    cyan_bloom.setColorAt(0.0, QColor(0, 240, 255, 25))
+    cyan_bloom.setColorAt(0.55, QColor(0, 240, 255, 7))
+    cyan_bloom.setColorAt(1.0, QColor(0, 240, 255, 0))
+    p.fillRect(rect, cyan_bloom)
+
+    mag_bloom = QRadialGradient(QPointF(w * 0.88, h * 0.92), max(1.0, w * 0.42))
+    mag_bloom.setColorAt(0.0, QColor(255, 42, 133, 22))
+    mag_bloom.setColorAt(0.55, QColor(255, 42, 133, 6))
+    mag_bloom.setColorAt(1.0, QColor(255, 42, 133, 0))
+    p.fillRect(rect, mag_bloom)
+
+    p.setPen(QPen(QColor(0, 240, 255, 7), 1.0))
+    y = int(margin) + 2
+    y_end = int(h - margin)
+    x_left, x_right = int(margin), int(w - margin)
+    while y < y_end:
+        p.drawLine(x_left, y, x_right, y)
+        y += 3
+
+    # Top glowing cyan -> yellow -> magenta energy strip
+    strip_w = min(220.0, w * 0.28)
+    strip_x = (w - strip_w) / 2.0
+    strip_grad = QLinearGradient(strip_x, margin, strip_x + strip_w, margin)
+    strip_grad.setColorAt(0.0, QColor(0, 240, 255, 0))
+    strip_grad.setColorAt(0.25, QColor(0, 240, 255, 235))
+    strip_grad.setColorAt(0.5, QColor(252, 238, 10, 215))
+    strip_grad.setColorAt(0.75, QColor(255, 42, 133, 235))
+    strip_grad.setColorAt(1.0, QColor(255, 42, 133, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(strip_grad))
+    p.drawRect(QRectF(strip_x, margin, strip_w, 2.0))
+
+    p.restore()
+
+    # 3. Crisp neon hairline border
+    border_grad = QLinearGradient(0, 0, w, h)
+    border_grad.setColorAt(0.0, QColor(0, 240, 255, 215))
+    border_grad.setColorAt(0.45, QColor(0, 240, 255, 75))
+    border_grad.setColorAt(0.7, QColor(168, 85, 247, 90))
+    border_grad.setColorAt(1.0, QColor(255, 42, 133, 200))
+    p.setPen(QPen(QBrush(border_grad), 1.25))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+
+    # 4. Dual-color L-shaped HUD corner brackets
+    o = margin + 0.5
+    x0, y0 = o, o
+    x1, y1 = w - o, h - o
+
+    cyan_pen = QPen(QColor("#00f0ff"), 2.2)
+    cyan_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+    p.setPen(cyan_pen)
+    p.drawLine(QPointF(x0 + 2, y0), QPointF(x0 + bracket_len, y0))
+    p.drawLine(QPointF(x0, y0 + 2), QPointF(x0, y0 + bracket_len))
+    p.drawLine(QPointF(x1 - bracket_len, y1), QPointF(x1 - 2, y1))
+    p.drawLine(QPointF(x1, y1 - bracket_len), QPointF(x1, y1 - 2))
+
+    mag_pen = QPen(QColor("#ff2a85"), 2.2)
+    mag_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+    p.setPen(mag_pen)
+    p.drawLine(QPointF(x1 - bracket_len, y0), QPointF(x1 - 2, y0))
+    p.drawLine(QPointF(x1, y0 + 2), QPointF(x1, y0 + bracket_len))
+    p.drawLine(QPointF(x0 + 2, y1), QPointF(x0 + bracket_len, y1))
+    p.drawLine(QPointF(x0, y1 - bracket_len), QPointF(x0, y1 - 2))
+
+
+class ThemedContainerWidget(QWidget):
+    """Overlay container that renders native QSS in dark/light and QPainter HUD in neon-noir."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._neon_noir = False
+
+    def set_neon_noir(self, enabled: bool) -> None:
+        if self._neon_noir != enabled:
+            self._neon_noir = enabled
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._neon_noir:
+            opt = QStyleOption()
+            opt.initFrom(self)
+            p = QPainter(self)
+            self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
+            p.end()
+            return
+        p = QPainter(self)
+        _paint_neon_noir_chassis(
+            p,
+            self.width(),
+            self.height(),
+            radius=10.0,
+            bracket_len=16.0,
+            margin=3.0,
+            fill_void=False,
+            glass_alpha=238,
+        )
+        p.end()
+
+
+class NeonDividerWidget(QWidget):
+    """1px neon gradient hairline divider (shown only in neon-noir theme)."""
+
+    def __init__(self, reverse: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._reverse = reverse
+        self.setFixedHeight(2)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        w = float(self.width())
+        grad = QLinearGradient(0, 0, w, 0)
+        if not self._reverse:
+            grad.setColorAt(0.0, QColor(0, 240, 255, 225))
+            grad.setColorAt(0.35, QColor(0, 240, 255, 85))
+            grad.setColorAt(0.75, QColor(255, 42, 133, 95))
+            grad.setColorAt(1.0, QColor(255, 42, 133, 210))
+        else:
+            grad.setColorAt(0.0, QColor(0, 240, 255, 120))
+            grad.setColorAt(0.5, QColor(0, 240, 255, 45))
+            grad.setColorAt(1.0, QColor(255, 42, 133, 125))
+        p.fillRect(0, 0, self.width(), 1, grad)
+        p.end()
+
+
+class ThemedComboBox(QComboBox):
+    """QComboBox with native painting in dark/light and crisp cyan vector chevron in neon-noir."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._neon_noir = False
+
+    def set_neon_noir(self, enabled: bool) -> None:
+        if self._neon_noir != enabled:
+            self._neon_noir = enabled
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not self._neon_noir:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx = self.width() - 11.0
+        cy = self.height() / 2.0 + 1.0
+        tri = QPolygonF(
+            [
+                QPointF(cx - 4.0, cy - 2.5),
+                QPointF(cx + 4.0, cy - 2.5),
+                QPointF(cx, cy + 2.8),
+            ]
+        )
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#00f0ff"))
+        p.drawPolygon(tri)
+        p.end()
+
+
+class ThemedSpinBox(QSpinBox):
+    """QSpinBox with native painting in dark/light and crisp cyan vector up/down arrows in neon-noir."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._neon_noir = False
+
+    def set_neon_noir(self, enabled: bool) -> None:
+        if self._neon_noir != enabled:
+            self._neon_noir = enabled
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not self._neon_noir:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        btn_w = 18.0
+        cx = self.width() - btn_w / 2.0 - 1.0
+        mid_y = self.height() / 2.0
+
+        # Subtle horizontal split between up and down spin buttons
+        p.setPen(QPen(QColor(0, 240, 255, 70), 1.0))
+        p.drawLine(QPointF(self.width() - btn_w - 1.0, mid_y), QPointF(self.width() - 2.0, mid_y))
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#00f0ff"))
+        up_cy = mid_y / 2.0 + 0.5
+        up_tri = QPolygonF(
+            [
+                QPointF(cx - 3.5, up_cy + 2.0),
+                QPointF(cx + 3.5, up_cy + 2.0),
+                QPointF(cx, up_cy - 2.2),
+            ]
+        )
+        p.drawPolygon(up_tri)
+
+        dn_cy = mid_y + (self.height() - mid_y) / 2.0 - 0.5
+        dn_tri = QPolygonF(
+            [
+                QPointF(cx - 3.5, dn_cy - 2.0),
+                QPointF(cx + 3.5, dn_cy - 2.0),
+                QPointF(cx, dn_cy + 2.2),
+            ]
+        )
+        p.drawPolygon(dn_tri)
+        p.end()
+
+
+class ThemedSizeGrip(QSizeGrip):
+    """QSizeGrip with native painting in dark/light and cyan/yellow diagonal grip in neon-noir."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._neon_noir = False
+        self.setFixedSize(14, 14)
+
+    def set_neon_noir(self, enabled: bool) -> None:
+        if self._neon_noir != enabled:
+            self._neon_noir = enabled
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._neon_noir:
+            super().paintEvent(event)
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(QPen(QColor(0, 240, 255, 195), 1.4))
+        p.drawLine(12, 4, 4, 12)
+        p.drawLine(12, 8, 8, 12)
+        p.setPen(QPen(QColor("#fcee0a"), 1.6))
+        p.drawLine(12, 11, 11, 12)
+        p.end()
 
 
 def _dialog_stylesheet(theme: str) -> str:
+    if theme == "neon-noir":
+        return """
+            QDialog {
+                background-color: #04060c;
+                color: #e6f7ff;
+                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
+            }
+            QLabel { color: #cde6f8; background: transparent; }
+            QTabWidget::pane {
+                border: 1px solid rgba(0, 240, 255, 85);
+                border-radius: 7px;
+                background-color: rgba(8, 12, 24, 228);
+                padding: 4px;
+                top: -1px;
+            }
+            QTabBar::tab {
+                background-color: rgba(13, 20, 38, 210);
+                color: #7b93b2;
+                border: 1px solid rgba(0, 240, 255, 45);
+                border-bottom: none;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                padding: 7px 16px;
+                margin-right: 5px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QTabBar::tab:selected {
+                background-color: rgba(11, 20, 40, 245);
+                color: #00f0ff;
+                border: 1px solid rgba(0, 240, 255, 180);
+                border-top: 2px solid #00f0ff;
+                border-bottom: 1px solid #080c18;
+                font-weight: 700;
+            }
+            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
+                background-color: #0b1121;
+                color: #e6f7ff;
+                border: 1px solid rgba(0, 240, 255, 95);
+                border-radius: 5px;
+                padding: 5px 8px;
+            }
+            QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
+                border: 1px solid #00f0ff;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 22px;
+                border-left: 1px solid rgba(0, 240, 255, 55);
+                background: transparent;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                width: 0px;
+                height: 0px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #0b1121;
+                color: #e6f7ff;
+                border: 1px solid #00f0ff;
+                selection-background-color: rgba(0, 240, 255, 65);
+                selection-color: #ffffff;
+            }
+            QTableWidget {
+                background-color: #070b16;
+                alternate-background-color: #0b1122;
+                color: #e6f7ff;
+                gridline-color: rgba(0, 240, 255, 28);
+                border: 1px solid rgba(0, 240, 255, 78);
+                border-radius: 6px;
+                selection-background-color: rgba(0, 240, 255, 36);
+                selection-color: #ffffff;
+                outline: 0;
+            }
+            QTableWidget::item { padding: 2px 4px; }
+            QHeaderView::section {
+                background-color: #0d162c;
+                color: #00f0ff;
+                padding: 6px 3px;
+                border: none;
+                border-right: 1px solid rgba(0, 240, 255, 24);
+                border-bottom: 1.5px solid rgba(0, 240, 255, 135);
+                font-size: 10.5px;
+                font-weight: 700;
+            }
+            QFrame#statCard {
+                background-color: rgba(10, 15, 28, 238);
+                border: 1px solid rgba(0, 240, 255, 55);
+                border-radius: 6px;
+            }
+            QPushButton {
+                background-color: rgba(14, 22, 42, 230);
+                color: #e0faff;
+                border: 1px solid rgba(0, 240, 255, 95);
+                border-radius: 5px;
+                padding: 5px 13px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: rgba(0, 240, 255, 38);
+                border: 1px solid #00f0ff;
+                color: #ffffff;
+            }
+            QPushButton#cyanBtn {
+                background-color: rgba(0, 240, 255, 24);
+                color: #67e8f9;
+                border: 1px solid #00f0ff;
+            }
+            QPushButton#cyanBtn:hover {
+                background-color: rgba(0, 240, 255, 52);
+                color: #ffffff;
+            }
+            QPushButton#dangerBtn {
+                background-color: rgba(255, 42, 133, 30);
+                color: #ff7eb6;
+                border: 1px solid #ff2a85;
+            }
+            QPushButton#dangerBtn:hover {
+                background-color: #ff2a85;
+                color: #ffffff;
+            }
+            QPushButton#cancelBtn {
+                background-color: rgba(18, 25, 44, 220);
+                color: #9bb4cf;
+                border: 1px solid rgba(148, 163, 184, 80);
+            }
+            QPushButton#cancelBtn:hover {
+                border: 1px solid #00f0ff;
+                color: #e6f7ff;
+            }
+            QPushButton#primaryCtaBtn {
+                background-color: #fcee0a;
+                color: #07090f;
+                border: 1px solid #fff670;
+                border-radius: 5px;
+                font-weight: 800;
+            }
+            QPushButton#primaryCtaBtn:hover {
+                background-color: #fff34d;
+                color: #04060c;
+            }
+            QPushButton#iconBtn {
+                padding: 3px 0px;
+            }
+            QSpinBox::up-button, QSpinBox::down-button {
+                background-color: rgba(0, 240, 255, 22);
+                border-left: 1px solid rgba(0, 240, 255, 70);
+                width: 18px;
+            }
+            QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+                background-color: rgba(0, 240, 255, 55);
+            }
+            QSpinBox::up-arrow, QSpinBox::down-arrow {
+                image: none;
+                width: 0px;
+                height: 0px;
+            }
+            QScrollBar:vertical {
+                background: rgba(10, 16, 30, 150);
+                width: 6px;
+                border-radius: 3px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(0, 240, 255, 130);
+                border-radius: 3px;
+                min-height: 20px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """
     if theme == "light":
         return """
             QDialog { background-color: #f8fafc; color: #0f172a; }
@@ -197,6 +663,98 @@ def _dialog_stylesheet(theme: str) -> str:
 
 
 def _overlay_stylesheet(theme: str) -> str:
+    if theme == "neon-noir":
+        return """
+            #container {
+                background-color: transparent;
+                border: none;
+            }
+            QPushButton {
+                background-color: rgba(14, 22, 40, 225);
+                color: #dff8ff;
+                border: 1px solid rgba(0, 240, 255, 88);
+                border-radius: 5px;
+                padding: 3px 8px;
+                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: rgba(0, 240, 255, 38);
+                border: 1px solid #00f0ff;
+                color: #ffffff;
+            }
+            QPushButton#settingsBtn {
+                border: 1px solid rgba(0, 240, 255, 145);
+                color: #67e8f9;
+            }
+            QPushButton#winBtn {
+                background-color: rgba(14, 22, 40, 195);
+                color: #8fb6d9;
+                border: 1px solid rgba(0, 240, 255, 58);
+                border-radius: 4px;
+                padding: 0px;
+                font-size: 11px;
+            }
+            QPushButton#winBtn:hover {
+                border: 1px solid #00f0ff;
+                color: #ffffff;
+            }
+            QPushButton#closeBtn {
+                background-color: rgba(255, 42, 133, 30);
+                color: #ff6ea9;
+                border: 1px solid rgba(255, 42, 133, 130);
+                border-radius: 4px;
+                padding: 0px;
+                font-size: 11px;
+            }
+            QPushButton#closeBtn:hover {
+                background-color: #ff2a85;
+                color: #ffffff;
+            }
+            QComboBox {
+                background-color: rgba(12, 19, 36, 238);
+                color: #e0faff;
+                border: 1px solid rgba(0, 240, 255, 130);
+                border-radius: 5px;
+                padding: 3px 22px 3px 8px;
+                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 22px;
+                border-left: 1px solid rgba(0, 240, 255, 55);
+                background: transparent;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                width: 0px;
+                height: 0px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #0b1121;
+                color: #e6f7ff;
+                border: 1px solid #00f0ff;
+                selection-background-color: rgba(0, 240, 255, 65);
+                selection-color: #ffffff;
+            }
+            QScrollBar:vertical {
+                background: rgba(10, 16, 30, 140);
+                width: 5px;
+                border-radius: 2px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(0, 240, 255, 130);
+                border-radius: 2px;
+                min-height: 24px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """
     if theme == "light":
         return """
             #container {
@@ -276,24 +834,60 @@ class SettingsDialog(QDialog):
         glossary: str,
         selected_source: tuple[str, int | None, str],
         font_size: int,
-        theme: str = "dark",
+        theme: str = DEFAULT_THEME,
         usage_tracker: UsageTracker | None = None,
     ) -> None:
         super().__init__(parent)
         self._ui_lang = ui_lang
-        self._theme = theme if theme in {"dark", "light"} else "dark"
+        self._theme = theme if theme in VALID_THEMES else DEFAULT_THEME
         self._api_keys = dict(api_keys)
         self._current_provider = provider
         self._selected_source = selected_source
         self._usage_tracker = usage_tracker
 
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-        self.setMinimumWidth(620)
-        self.setMinimumHeight(520)
+        self.setMinimumWidth(660)
+        self.setMinimumHeight(560)
+        self.resize(680, 595)
 
         layout = QVBoxLayout(self)
+        self._root_layout = layout
+
+        # Optional Neon Noir HUD header strip (hidden in native dark/light themes)
+        self._neon_header = QWidget()
+        neon_hdr_layout = QHBoxLayout(self._neon_header)
+        neon_hdr_layout.setContentsMargins(2, 2, 2, 2)
+        neon_hdr_layout.setSpacing(8)
+        self._neon_badge = QLabel("SYS // CONFIG")
+        self._neon_badge.setStyleSheet(
+            "background-color: rgba(0, 240, 255, 22); color: #00f0ff; "
+            "border: 1px solid rgba(0, 240, 255, 125); border-radius: 3px; "
+            "padding: 2px 7px; font-family: 'Cascadia Mono', 'Consolas'; "
+            "font-size: 10px; font-weight: 700;"
+        )
+        neon_hdr_layout.addWidget(self._neon_badge)
+        self._neon_header_title = QLabel()
+        self._neon_header_title.setStyleSheet(
+            "color: #ecfeff; font-family: 'Microsoft JhengHei UI', 'Segoe UI'; "
+            "font-size: 14px; font-weight: 700; background: transparent; border: none;"
+        )
+        neon_hdr_layout.addWidget(self._neon_header_title)
+        neon_hdr_layout.addStretch(1)
+        self._neon_theme_chip = QLabel("THEME: NEON NOIR")
+        self._neon_theme_chip.setStyleSheet(
+            "color: #ff7eb6; font-family: 'Cascadia Mono', 'Consolas'; "
+            "font-size: 10px; font-weight: 700; letter-spacing: 0.6px; "
+            "background: rgba(255, 42, 133, 18); border: 1px solid rgba(255, 42, 133, 100); "
+            "border-radius: 3px; padding: 2px 7px;"
+        )
+        neon_hdr_layout.addWidget(self._neon_theme_chip)
+        layout.addWidget(self._neon_header)
+
+        self._neon_divider = NeonDividerWidget(reverse=False)
+        layout.addWidget(self._neon_divider)
+
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.tabs, 1)
 
         # --- Tab 1: General Settings ---
         general_tab = QWidget()
@@ -302,25 +896,26 @@ class SettingsDialog(QDialog):
 
         # UI Language
         self.ui_lang_label = QLabel()
-        self.ui_lang_combo = QComboBox()
+        self.ui_lang_combo = ThemedComboBox()
         for code, label in UI_LANGUAGES:
             self.ui_lang_combo.addItem(label, code)
         ui_idx = max(0, self.ui_lang_combo.findData(ui_lang))
         self.ui_lang_combo.setCurrentIndex(ui_idx)
         self.form.addRow(self.ui_lang_label, self.ui_lang_combo)
 
-        # Theme (Dark / Light)
+        # Theme (Dark / Light / Neon Noir)
         self.theme_label = QLabel()
-        self.theme_combo = QComboBox()
+        self.theme_combo = ThemedComboBox()
         self.theme_combo.addItem("", "dark")
         self.theme_combo.addItem("", "light")
+        self.theme_combo.addItem("", "neon-noir")
         theme_idx = max(0, self.theme_combo.findData(self._theme))
         self.theme_combo.setCurrentIndex(theme_idx)
         self.form.addRow(self.theme_label, self.theme_combo)
 
         # AI Provider
         self.provider_label = QLabel()
-        self.provider_combo = QComboBox()
+        self.provider_combo = ThemedComboBox()
         for pid, pname, _ in PROVIDER_OPTIONS:
             self.provider_combo.addItem(pname, pid)
         prov_idx = max(0, self.provider_combo.findData(provider))
@@ -329,7 +924,7 @@ class SettingsDialog(QDialog):
 
         # Model
         self.model_label = QLabel()
-        self.model_combo = QComboBox()
+        self.model_combo = ThemedComboBox()
         self.form.addRow(self.model_label, self.model_combo)
 
         # API Key (per-provider)
@@ -347,13 +942,22 @@ class SettingsDialog(QDialog):
         self.device_label = QLabel()
         source_row = QHBoxLayout()
         source_row.setSpacing(6)
-        self.device_combo = QComboBox()
+        self.device_combo = ThemedComboBox()
         source_row.addWidget(self.device_combo, 1)
         self.refresh_btn = QPushButton("🔄")
+        self.refresh_btn.setObjectName("iconBtn")
         self.refresh_btn.setFixedWidth(34)
         self.refresh_btn.clicked.connect(self._populate_devices)
         source_row.addWidget(self.refresh_btn)
         self.form.addRow(self.device_label, source_row)
+
+        self._themed_combos: list[ThemedComboBox] = [
+            self.ui_lang_combo,
+            self.theme_combo,
+            self.provider_combo,
+            self.model_combo,
+            self.device_combo,
+        ]
 
         self.loopback_note = QLabel()
         self.loopback_note.setWordWrap(True)
@@ -361,7 +965,7 @@ class SettingsDialog(QDialog):
 
         # Font size
         self.font_label = QLabel()
-        self.font_spin = QSpinBox()
+        self.font_spin = ThemedSpinBox()
         self.font_spin.setRange(12, 36)
         self.font_spin.setValue(font_size)
         self.form.addRow(self.font_label, self.font_spin)
@@ -369,6 +973,7 @@ class SettingsDialog(QDialog):
         # Glossary
         self.glossary_label = QLabel()
         self.glossary_input = QPlainTextEdit(glossary)
+        self.glossary_input.setMinimumHeight(64)
         self.glossary_input.setMaximumHeight(85)
         self.form.addRow(self.glossary_label, self.glossary_input)
 
@@ -382,6 +987,7 @@ class SettingsDialog(QDialog):
 
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
+        self._stat_cards: dict[str, QFrame] = {}
         self._stat_labels: dict[str, tuple[QLabel, QLabel]] = {}
         for key in ("in", "out", "total", "reqs", "cost"):
             card = QFrame()
@@ -396,10 +1002,12 @@ class SettingsDialog(QDialog):
             card_layout.addWidget(lbl_title)
             card_layout.addWidget(lbl_val)
             cards_row.addWidget(card)
+            self._stat_cards[key] = card
             self._stat_labels[key] = (lbl_title, lbl_val)
         usage_layout.addLayout(cards_row)
 
         self.usage_table = QTableWidget(0, 8)
+        self._default_table_row_height = self.usage_table.verticalHeader().defaultSectionSize()
         self.usage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.usage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.usage_table.verticalHeader().setVisible(False)
@@ -415,6 +1023,7 @@ class SettingsDialog(QDialog):
         dash_btn_row = QHBoxLayout()
         dash_btn_row.addStretch()
         self.dash_refresh_btn = QPushButton()
+        self.dash_refresh_btn.setObjectName("cyanBtn")
         self.dash_refresh_btn.clicked.connect(self._populate_usage_dashboard)
         dash_btn_row.addWidget(self.dash_refresh_btn)
 
@@ -429,6 +1038,12 @@ class SettingsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
+        save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_btn is not None:
+            save_btn.setObjectName("primaryCtaBtn")
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setObjectName("cancelBtn")
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -493,16 +1108,105 @@ class SettingsDialog(QDialog):
 
         self.device_combo.setCurrentIndex(selected_row)
 
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if self._theme != "neon-noir":
+            super().paintEvent(event)
+            return
+        p = QPainter(self)
+        _paint_neon_noir_chassis(
+            p,
+            self.width(),
+            self.height(),
+            radius=10.0,
+            bracket_len=16.0,
+            margin=3.0,
+            fill_void=True,
+            glass_alpha=248,
+        )
+        p.end()
+
     def _apply_dialog_theme(self) -> None:
+        is_neon = self._theme == "neon-noir"
         self.setStyleSheet(_dialog_stylesheet(self._theme))
-        if self._theme == "light":
-            self.provider_note.setStyleSheet("color: #0369a1; font-size: 11px;")
-            self.loopback_note.setStyleSheet("color: #15803d; font-size: 11px;")
-            self.dash_empty_label.setStyleSheet("color: #64748b; font-size: 12px;")
+        self._neon_header.setVisible(is_neon)
+        self._neon_divider.setVisible(is_neon)
+        if is_neon:
+            self._root_layout.setContentsMargins(14, 12, 14, 14)
         else:
-            self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
-            self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
-            self.dash_empty_label.setStyleSheet("color: #9aa4b8; font-size: 12px;")
+            self._root_layout.setContentsMargins(11, 11, 11, 11)
+
+        for combo in self._themed_combos:
+            combo.set_neon_noir(is_neon)
+        self.font_spin.set_neon_noir(is_neon)
+
+        if is_neon:
+            self.form.setVerticalSpacing(6)
+            self.provider_note.setStyleSheet("color: #67e8f9; font-size: 11px;")
+            self.loopback_note.setStyleSheet("color: #fde047; font-size: 11px;")
+            self.dash_empty_label.setStyleSheet("color: #7b93b2; font-size: 12px;")
+
+            card_specs = {
+                "in": ("#00f0ff", "#67e8f9", "rgba(0, 240, 255, 22)"),
+                "out": ("#ff2a85", "#ff7eb6", "rgba(255, 42, 133, 22)"),
+                "total": ("#38bdf8", "#e0f7ff", "rgba(56, 189, 248, 20)"),
+                "reqs": ("#a855f7", "#e9d5ff", "rgba(168, 85, 247, 20)"),
+                "cost": ("#fcee0a", "#fcee0a", "rgba(252, 238, 10, 26)"),
+            }
+            for key, (accent_hex, val_hex, bg_tint) in card_specs.items():
+                card = self._stat_cards[key]
+                lbl_t, lbl_v = self._stat_labels[key]
+                card.setStyleSheet(
+                    f"QFrame#statCard {{"
+                    f"  background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {bg_tint}, stop:1 rgba(10, 15, 28, 238));"
+                    f"  border: 1px solid rgba(0, 240, 255, 52);"
+                    f"  border-top: 2px solid {accent_hex};"
+                    f"  border-radius: 6px;"
+                    f"}}"
+                )
+                lbl_t.setStyleSheet(
+                    "color: #93b4d4; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+                )
+                lbl_v.setStyleSheet(
+                    f"color: {val_hex}; font-family: 'Cascadia Mono', 'Consolas'; "
+                    f"font-size: 15px; font-weight: 700; background: transparent; border: none;"
+                )
+
+            self.usage_table.setAlternatingRowColors(True)
+            self.usage_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+            self.usage_table.verticalHeader().setDefaultSectionSize(34)
+            hh = self.usage_table.horizontalHeader()
+            hh.setStretchLastSection(False)
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+            hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            for col, width in {0: 98, 2: 56, 3: 54, 4: 58, 5: 44, 6: 82, 7: 76}.items():
+                self.usage_table.setColumnWidth(col, width)
+        else:
+            self.form.setVerticalSpacing(-1)
+            for key, card in self._stat_cards.items():
+                card.setStyleSheet("")
+                lbl_t, lbl_v = self._stat_labels[key]
+                lbl_t.setStyleSheet("font-size: 11px; opacity: 0.8;")
+                lbl_v.setStyleSheet("font-size: 15px; font-weight: 700;")
+
+            self.usage_table.setAlternatingRowColors(False)
+            self.usage_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+            self.usage_table.verticalHeader().setDefaultSectionSize(self._default_table_row_height)
+            hh = self.usage_table.horizontalHeader()
+            hh.setStretchLastSection(True)
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+            if self._theme == "light":
+                self.provider_note.setStyleSheet("color: #0369a1; font-size: 11px;")
+                self.loopback_note.setStyleSheet("color: #15803d; font-size: 11px;")
+                self.dash_empty_label.setStyleSheet("color: #64748b; font-size: 12px;")
+            else:
+                self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
+                self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
+                self.dash_empty_label.setStyleSheet("color: #9aa4b8; font-size: 12px;")
+
+        self._populate_usage_dashboard()
+        self.update()
 
     def _apply_labels(self) -> None:
         lang = self._ui_lang
@@ -510,6 +1214,7 @@ class SettingsDialog(QDialog):
         provider_name = PROVIDER_NAME_MAP.get(provider, provider)
 
         self.setWindowTitle(tr(lang, "settings_title"))
+        self._neon_header_title.setText(tr(lang, "settings_title"))
         self.tabs.setTabText(0, tr(lang, "tab_general"))
         self.tabs.setTabText(1, tr(lang, "tab_usage"))
 
@@ -517,6 +1222,7 @@ class SettingsDialog(QDialog):
         self.theme_label.setText(tr(lang, "label_theme"))
         self.theme_combo.setItemText(0, tr(lang, "theme_dark"))
         self.theme_combo.setItemText(1, tr(lang, "theme_light"))
+        self.theme_combo.setItemText(2, tr(lang, "theme_neon_noir"))
 
         self.provider_label.setText(tr(lang, "label_provider"))
         self.model_label.setText(tr(lang, "label_model"))
@@ -581,6 +1287,14 @@ class SettingsDialog(QDialog):
         self.usage_table.setRowCount(len(rows))
         self.dash_empty_label.setVisible(len(rows) == 0)
 
+        is_neon = self._theme == "neon-noir"
+        mono_font = QFont("Consolas", 9)
+        mono_font.setPixelSize(11)
+        prov_font = QFont("Microsoft JhengHei UI", 9)
+        prov_font.setPixelSize(11)
+        time_font = QFont("Consolas", 9)
+        time_font.setPixelSize(10)
+
         for r_idx, row in enumerate(rows):
             prov_display = PROVIDER_NAME_MAP.get(row["provider"], row["provider"])
             vals = [
@@ -597,6 +1311,27 @@ class SettingsDialog(QDialog):
                 item = QTableWidgetItem(val)
                 if c_idx in (2, 3, 4, 5, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if is_neon:
+                    if c_idx in (1, 2, 3, 4, 5, 6):
+                        item.setFont(mono_font)
+                    elif c_idx == 7:
+                        item.setFont(time_font)
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
+                    else:
+                        item.setFont(prov_font)
+                    if r_idx == 0:
+                        item.setBackground(QColor(0, 240, 255, 24))
+                    neon_col_colors = {
+                        0: "#e0f7ff",
+                        1: "#67e8f9",
+                        2: "#a5f3fc",
+                        3: "#ff9ac4",
+                        4: "#e6f7ff",
+                        5: "#d8b4fe",
+                        6: "#fcee0a" if r_idx == 0 else "#fde047",
+                        7: "#8ca6c4",
+                    }
+                    item.setForeground(QColor(neon_col_colors[c_idx]))
                 self.usage_table.setItem(r_idx, c_idx, item)
 
     def _on_reset_usage(self) -> None:
@@ -627,7 +1362,7 @@ class SettingsDialog(QDialog):
         self._apply_labels()
 
     def _on_theme_changed(self) -> None:
-        self._theme = self.theme_combo.currentData() or "dark"
+        self._theme = self.theme_combo.currentData() or DEFAULT_THEME
         self._apply_dialog_theme()
 
     def _on_accept(self) -> None:
@@ -656,9 +1391,9 @@ class SubtitleOverlayWindow(QWidget):
         if self.ui_lang not in {"en", "zh-TW"}:
             self.ui_lang = "en"
 
-        self.theme: str = os.getenv("UI_THEME", "dark").strip().lower()
-        if self.theme not in {"dark", "light"}:
-            self.theme = "dark"
+        self.theme: str = os.getenv("UI_THEME", DEFAULT_THEME).strip().lower()
+        if self.theme not in VALID_THEMES:
+            self.theme = DEFAULT_THEME
 
         self.provider: str = os.getenv("AI_PROVIDER", "gemini").strip().lower()
         if self.provider not in PROVIDER_ENV_MAP:
@@ -717,7 +1452,7 @@ class SubtitleOverlayWindow(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        self.container = QWidget()
+        self.container = ThemedContainerWidget()
         self.container.setObjectName("container")
         outer.addWidget(self.container)
 
@@ -729,10 +1464,17 @@ class SubtitleOverlayWindow(QWidget):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
 
+        self.live_dot = QLabel("●")
+        self.live_dot.setStyleSheet(
+            "color: #00f0ff; font-size: 10px; background: transparent; border: none;"
+        )
+        self.live_dot.setVisible(False)
+        top_bar.addWidget(self.live_dot)
+
         self.title_label = QLabel()
         top_bar.addWidget(self.title_label)
 
-        self.lang_combo = QComboBox()
+        self.lang_combo = ThemedComboBox()
         for label, prompt_name, lang_code in LANGUAGE_OPTIONS:
             self.lang_combo.addItem(label, (prompt_name, lang_code))
         top_bar.addWidget(self.lang_combo)
@@ -755,21 +1497,29 @@ class SubtitleOverlayWindow(QWidget):
         top_bar.addWidget(self.clear_btn)
 
         self.settings_btn = QPushButton()
+        self.settings_btn.setObjectName("settingsBtn")
         top_bar.addWidget(self.settings_btn)
 
         self.min_btn = QPushButton("—")
+        self.min_btn.setObjectName("winBtn")
         self.min_btn.setFixedWidth(28)
         top_bar.addWidget(self.min_btn)
 
         self.max_btn = QPushButton("□")
+        self.max_btn.setObjectName("winBtn")
         self.max_btn.setFixedWidth(28)
         top_bar.addWidget(self.max_btn)
 
         self.close_btn = QPushButton("✕")
+        self.close_btn.setObjectName("closeBtn")
         self.close_btn.setFixedWidth(28)
         top_bar.addWidget(self.close_btn)
 
         main_layout.addLayout(top_bar)
+
+        self.top_divider = NeonDividerWidget(reverse=False)
+        self.top_divider.setVisible(False)
+        main_layout.addWidget(self.top_divider)
 
         # Subtitle display area
         self.subtitle_view = QTextEdit()
@@ -787,20 +1537,96 @@ class SubtitleOverlayWindow(QWidget):
         self.subtitle_view.setFont(QFont("Microsoft JhengHei UI", self.font_size))
         main_layout.addWidget(self.subtitle_view)
 
+        self.bottom_divider = NeonDividerWidget(reverse=True)
+        self.bottom_divider.setVisible(False)
+        main_layout.addWidget(self.bottom_divider)
+
         # Bottom status + resize grip
         bottom_bar = QHBoxLayout()
+        self.status_dot = QLabel("◈")
+        self.status_dot.setStyleSheet(
+            "color: #00f0ff; font-size: 11px; background: transparent; border: none;"
+        )
+        self.status_dot.setVisible(False)
+        bottom_bar.addWidget(self.status_dot)
+
         self.status_label = QLabel()
         self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
         bottom_bar.addWidget(self.status_label)
         bottom_bar.addStretch()
-        grip = QSizeGrip(self.container)
-        grip.setFixedSize(14, 14)
-        bottom_bar.addWidget(grip)
+
+        self.hud_tag = QLabel("NEON NOIR · LIVE STREAM 16kHz")
+        self.hud_tag.setStyleSheet(
+            "color: rgba(0, 240, 255, 145); font-family: 'Cascadia Mono', 'Consolas'; "
+            "font-size: 10px; font-weight: 600; letter-spacing: 0.8px; "
+            "background: transparent; border: none;"
+        )
+        self.hud_tag.setVisible(False)
+        bottom_bar.addWidget(self.hud_tag)
+
+        self.grip = ThemedSizeGrip(self.container)
+        bottom_bar.addWidget(self.grip)
         main_layout.addLayout(bottom_bar)
 
+    def _apply_toggle_button_style(self) -> None:
+        if self.theme == "neon-noir":
+            if self._is_running:
+                self.toggle_btn.setStyleSheet(
+                    "background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+                    "stop:0 #ff2a85, stop:1 #d6186b); "
+                    "color: #ffffff; border: 1px solid #ff75b5; border-radius: 5px; "
+                    "padding: 3px 10px; font-weight: 700;"
+                )
+            else:
+                self.toggle_btn.setStyleSheet(
+                    "background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+                    "stop:0 #00f0ff, stop:1 #00d4aa); "
+                    "color: #040912; border: 1px solid #7df9ff; border-radius: 5px; "
+                    "padding: 3px 10px; font-weight: 800;"
+                )
+        elif self._is_running:
+            self.toggle_btn.setStyleSheet(
+                "background-color: #c93b3b; color: white; border: none; font-weight: 600;"
+            )
+        else:
+            self.toggle_btn.setStyleSheet(
+                "background-color: #1f8b4c; color: white; border: none; font-weight: 600;"
+            )
+
     def _apply_theme(self) -> None:
+        is_neon = self.theme == "neon-noir"
+        self.container.set_neon_noir(is_neon)
+        self.lang_combo.set_neon_noir(is_neon)
+        self.grip.set_neon_noir(is_neon)
+        self.live_dot.setVisible(is_neon)
+        self.top_divider.setVisible(is_neon)
+        self.bottom_divider.setVisible(is_neon)
+        self.status_dot.setVisible(is_neon)
+        self.hud_tag.setVisible(is_neon)
+
         self.container.setStyleSheet(_overlay_stylesheet(self.theme))
-        if self.theme == "light":
+        self._apply_toggle_button_style()
+
+        if is_neon:
+            self.title_label.setStyleSheet(
+                "color: #ecfeff; font-size: 13px; font-weight: 700; letter-spacing: 0.3px; "
+                "background: transparent; border: none;"
+            )
+            self.token_badge.setStyleSheet(
+                "background-color: rgba(252, 238, 10, 18); color: #fef08a; "
+                "border: 1px solid rgba(252, 238, 10, 145); border-left: 3px solid #fcee0a; "
+                "border-radius: 4px; padding: 3px 9px; "
+                "font-family: 'Cascadia Mono', 'Consolas', 'Microsoft JhengHei UI'; "
+                "font-size: 11px; font-weight: 700;"
+            )
+            self.subtitle_view.setStyleSheet(
+                "QTextEdit { background-color: transparent; color: #ffffff; "
+                "selection-background-color: rgba(0, 240, 255, 90); }"
+            )
+            self.status_label.setStyleSheet(
+                "color: #9ac6df; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+            )
+        elif self.theme == "light":
             self.title_label.setStyleSheet("color: #334155; font-size: 12px; font-weight: 600;")
             self.token_badge.setStyleSheet(
                 "background-color: rgba(15, 23, 42, 12); color: #334155; "
@@ -824,7 +1650,12 @@ class SubtitleOverlayWindow(QWidget):
             self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
 
         if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
-            hint_color = "#475569" if self.theme == "light" else "#8e96a8"
+            if is_neon:
+                hint_color = "#7bf0ff"
+            elif self.theme == "light":
+                hint_color = "#475569"
+            else:
+                hint_color = "#8e96a8"
             self.subtitle_view.setHtml(
                 f"<div style='color:{hint_color}; font-size:14px;'>{tr(self.ui_lang, 'welcome_hint')}</div>"
             )
@@ -872,7 +1703,12 @@ class SubtitleOverlayWindow(QWidget):
         self._update_token_badge()
 
         if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
-            hint_color = "#475569" if self.theme == "light" else "#8e96a8"
+            if self.theme == "neon-noir":
+                hint_color = "#7bf0ff"
+            elif self.theme == "light":
+                hint_color = "#475569"
+            else:
+                hint_color = "#8e96a8"
             self.subtitle_view.setHtml(
                 f"<div style='color:{hint_color}; font-size:14px;'>{tr(lang, 'welcome_hint')}</div>"
             )
@@ -982,9 +1818,7 @@ class SubtitleOverlayWindow(QWidget):
         self._translator.start()
         self._is_running = True
         self.toggle_btn.setText(tr(self.ui_lang, "stop_btn"))
-        self.toggle_btn.setStyleSheet(
-            "background-color: #c93b3b; color: white; border: none; font-weight: 600;"
-        )
+        self._apply_toggle_button_style()
 
     def _stop_translation(self) -> None:
         self._flush_current_turn()
@@ -993,9 +1827,7 @@ class SubtitleOverlayWindow(QWidget):
             self._translator = None
         self._is_running = False
         self.toggle_btn.setText(tr(self.ui_lang, "start_btn"))
-        self.toggle_btn.setStyleSheet(
-            "background-color: #1f8b4c; color: white; border: none; font-weight: 600;"
-        )
+        self._apply_toggle_button_style()
         self.status_label.setText(tr(self.ui_lang, "status_stopped"))
 
     def _on_language_changed(self) -> None:
@@ -1158,7 +1990,7 @@ class SubtitleOverlayWindow(QWidget):
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.ui_lang = dlg.ui_lang_combo.currentData() or "en"
-            self.theme = dlg.theme_combo.currentData() or "dark"
+            self.theme = dlg.theme_combo.currentData() or DEFAULT_THEME
             self.provider = dlg.provider_combo.currentData() or "gemini"
             self.model = dlg.model_combo.currentData() or DEFAULT_MODEL_BY_PROVIDER[self.provider]
             self.glossary = dlg.glossary_input.toPlainText().strip()
@@ -1202,18 +2034,65 @@ class SubtitleOverlayWindow(QWidget):
                 self._start_translation()
 
     def _render_subtitles(self) -> None:
-        blocks = list(self._history_html[-20:])
-        if self._current_orig_buf or self._current_trans_buf:
-            blocks.append(self._format_block(self._current_orig_buf, self._current_trans_buf))
-
-        self.subtitle_view.setHtml("".join(blocks))
+        if self.theme == "neon-noir":
+            raw_turns: list[tuple[str, str]] = [
+                (e["original"], e["translated"]) for e in self._transcript_entries[-20:]
+            ]
+            if self._current_orig_buf or self._current_trans_buf:
+                raw_turns.append((self._current_orig_buf, self._current_trans_buf))
+            blocks = [
+                self._format_block(orig, trans, is_latest=(idx == len(raw_turns) - 1))
+                for idx, (orig, trans) in enumerate(raw_turns)
+            ]
+            divider = (
+                "<hr width='100%' size='1' "
+                "style='background-color:#15445c; margin-top:8px; margin-bottom:8px;' />"
+            )
+            self.subtitle_view.setHtml(divider.join(blocks))
+        else:
+            blocks = list(self._history_html[-20:])
+            if self._current_orig_buf or self._current_trans_buf:
+                blocks.append(self._format_block(self._current_orig_buf, self._current_trans_buf))
+            self.subtitle_view.setHtml("".join(blocks))
         sb = self.subtitle_view.verticalScrollBar()
         sb.setValue(sb.maximum())
 
-    def _format_block(self, orig: str, trans: str) -> str:
+    def _format_block(self, orig: str, trans: str, is_latest: bool = True) -> str:
         sz = self.font_size
         orig_tag = tr(self.ui_lang, "orig_tag")
         trans_tag = tr(self.ui_lang, "trans_tag")
+        if self.theme == "neon-noir":
+            orig_color = "#7bf0ff" if is_latest else "#56c6db"
+            trans_color = "#fde047" if is_latest else "#e8cb4a"
+            orig_tag_bg = "#0c2b3a" if is_latest else "#0a212e"
+            trans_tag_bg = "#321028" if is_latest else "#260d1f"
+            left_bar_color = "#00f0ff" if is_latest else "#1c5a70"
+
+            inner_lines: list[str] = []
+            if orig.strip():
+                inner_lines.append(
+                    f"<p style='margin:0px; color:{orig_color}; font-size:{sz}px; font-weight:600; line-height:135%;'>"
+                    f"<span style='color:#00f0ff; background-color:{orig_tag_bg}; font-weight:700;'> {orig_tag} </span> "
+                    f"{self._escape(orig.strip())}</p>"
+                )
+            if trans.strip():
+                top_margin = "5px" if inner_lines else "0px"
+                inner_lines.append(
+                    f"<p style='margin-top:{top_margin}; margin-bottom:0px; color:{trans_color}; font-size:{sz}px; font-weight:700; line-height:135%;'>"
+                    f"<span style='color:#ff5ca8; background-color:{trans_tag_bg}; font-weight:700;'> {trans_tag} </span> "
+                    f"{self._escape(trans.strip())}</p>"
+                )
+            return (
+                "<table width='100%' cellspacing='0' cellpadding='0' border='0'>"
+                "<tr>"
+                f"<td width='3' bgcolor='{left_bar_color}'></td>"
+                "<td style='padding-left:10px; padding-top:2px; padding-bottom:2px;'>"
+                f"{''.join(inner_lines)}"
+                "</td>"
+                "</tr>"
+                "</table>"
+            )
+
         if self.theme == "light":
             border_color = "rgba(15,23,42,0.12)"
             orig_color, orig_tag_color = "#0369a1", "#0284c7"
@@ -1312,12 +2191,22 @@ class SubtitleOverlayWindow(QWidget):
         self._flush_current_turn()
 
     def _handle_status(self, msg: str) -> None:
-        status_color = "#475569" if self.theme == "light" else "#8e96a8"
-        self.status_label.setStyleSheet(f"color: {status_color}; font-size: 11px;")
+        if self.theme == "neon-noir":
+            self.status_label.setStyleSheet(
+                "color: #9ac6df; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+            )
+        else:
+            status_color = "#475569" if self.theme == "light" else "#8e96a8"
+            self.status_label.setStyleSheet(f"color: {status_color}; font-size: 11px;")
         self.status_label.setText(msg)
 
     def _handle_error(self, msg: str) -> None:
-        err_color = "#dc2626" if self.theme == "light" else "#ff7b7b"
+        if self.theme == "neon-noir":
+            err_color = "#ff5ca8"
+        elif self.theme == "light":
+            err_color = "#dc2626"
+        else:
+            err_color = "#ff7b7b"
         self.status_label.setStyleSheet(f"color: {err_color}; font-size: 11px;")
         self.status_label.setText(msg)
 
