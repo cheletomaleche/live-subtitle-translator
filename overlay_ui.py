@@ -61,7 +61,13 @@ from translators import (
     PROVIDER_OPTIONS,
     create_translator,
 )
-from usage_tracker import UsageTracker, format_token_count, format_twd
+from usage_tracker import (
+    SUPPORTED_CURRENCIES,
+    VALID_CURRENCIES,
+    UsageTracker,
+    format_currency,
+    format_token_count,
+)
 
 
 BASE_DIR = (
@@ -74,6 +80,7 @@ TRANSCRIPTS_DIR = BASE_DIR / "transcripts"
 USAGE_STATS_PATH = BASE_DIR / "usage_stats.json"
 DEFAULT_THEME = "neon-noir"
 VALID_THEMES = {"dark", "light", "neon-noir"}
+DEFAULT_CURRENCY = "TWD"
 
 
 def _paint_neon_noir_chassis(
@@ -836,10 +843,14 @@ class SettingsDialog(QDialog):
         font_size: int,
         theme: str = DEFAULT_THEME,
         usage_tracker: UsageTracker | None = None,
+        cost_currency: str = DEFAULT_CURRENCY,
     ) -> None:
         super().__init__(parent)
         self._ui_lang = ui_lang
         self._theme = theme if theme in VALID_THEMES else DEFAULT_THEME
+        self._cost_currency = (
+            cost_currency if cost_currency in VALID_CURRENCIES else DEFAULT_CURRENCY
+        )
         self._api_keys = dict(api_keys)
         self._current_provider = provider
         self._selected_source = selected_source
@@ -1021,6 +1032,17 @@ class SettingsDialog(QDialog):
         usage_layout.addWidget(self.dash_empty_label)
 
         dash_btn_row = QHBoxLayout()
+        self.dash_currency_label = QLabel()
+        dash_btn_row.addWidget(self.dash_currency_label)
+
+        self.currency_combo = ThemedComboBox()
+        for code, label in SUPPORTED_CURRENCIES:
+            self.currency_combo.addItem(label, code)
+        curr_idx = max(0, self.currency_combo.findData(self._cost_currency))
+        self.currency_combo.setCurrentIndex(curr_idx)
+        self._themed_combos.append(self.currency_combo)
+        dash_btn_row.addWidget(self.currency_combo)
+
         dash_btn_row.addStretch()
         self.dash_refresh_btn = QPushButton()
         self.dash_refresh_btn.setObjectName("cyanBtn")
@@ -1057,6 +1079,7 @@ class SettingsDialog(QDialog):
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        self.currency_combo.currentIndexChanged.connect(self._on_currency_changed)
 
     def _populate_models(self, provider: str, selected_model: str | None = None) -> None:
         self.model_combo.clear()
@@ -1255,10 +1278,11 @@ class SettingsDialog(QDialog):
                 tr(lang, "dash_col_out"),
                 tr(lang, "dash_col_total"),
                 tr(lang, "dash_col_reqs"),
-                tr(lang, "dash_col_cost"),
+                tr(lang, "dash_col_cost", currency=self._cost_currency),
                 tr(lang, "dash_col_last"),
             ]
         )
+        self.dash_currency_label.setText(tr(lang, "dash_currency_label"))
         self.dash_empty_label.setText(tr(lang, "dash_empty"))
         self.dash_refresh_btn.setText(tr(lang, "dash_refresh"))
         self.dash_reset_btn.setText(tr(lang, "dash_reset"))
@@ -1271,18 +1295,30 @@ class SettingsDialog(QDialog):
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "requests": 0,
+                "est_cost_usd": 0.0,
                 "est_cost_twd": 0.0,
+                "est_cost_eur": 0.0,
             }
         else:
             self._usage_tracker.load()
             rows = self._usage_tracker.get_all()
             totals = self._usage_tracker.get_totals()
 
+        cost_key = f"est_cost_{self._cost_currency.lower()}"
+        total_cost_tooltip = tr(
+            self._ui_lang,
+            "dash_cost_tooltip",
+            twd=format_currency(totals["est_cost_twd"], "TWD"),
+            usd=format_currency(totals["est_cost_usd"], "USD"),
+            eur=format_currency(totals["est_cost_eur"], "EUR"),
+        )
+
         self._stat_labels["in"][1].setText(f"{totals['input_tokens']:,}")
         self._stat_labels["out"][1].setText(f"{totals['output_tokens']:,}")
         self._stat_labels["total"][1].setText(f"{totals['total_tokens']:,}")
         self._stat_labels["reqs"][1].setText(f"{totals['requests']:,}")
-        self._stat_labels["cost"][1].setText(format_twd(totals["est_cost_twd"]))
+        self._stat_labels["cost"][1].setText(format_currency(totals[cost_key], self._cost_currency))
+        self._stat_cards["cost"].setToolTip(total_cost_tooltip)
 
         self.usage_table.setRowCount(len(rows))
         self.dash_empty_label.setVisible(len(rows) == 0)
@@ -1304,11 +1340,20 @@ class SettingsDialog(QDialog):
                 f"{row['output_tokens']:,}",
                 f"{row['total_tokens']:,}",
                 f"{row['requests']:,}",
-                format_twd(row["est_cost_twd"]),
+                format_currency(row[cost_key], self._cost_currency),
                 row["last_used"],
             ]
+            row_cost_tooltip = tr(
+                self._ui_lang,
+                "dash_cost_tooltip",
+                twd=format_currency(row["est_cost_twd"], "TWD"),
+                usd=format_currency(row["est_cost_usd"], "USD"),
+                eur=format_currency(row["est_cost_eur"], "EUR"),
+            )
             for c_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
+                if c_idx == 6:
+                    item.setToolTip(row_cost_tooltip)
                 if c_idx in (2, 3, 4, 5, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if is_neon:
@@ -1360,10 +1405,16 @@ class SettingsDialog(QDialog):
         self._ui_lang = self.ui_lang_combo.currentData() or "en"
         self._populate_devices()
         self._apply_labels()
+        self._populate_usage_dashboard()
 
     def _on_theme_changed(self) -> None:
         self._theme = self.theme_combo.currentData() or DEFAULT_THEME
         self._apply_dialog_theme()
+
+    def _on_currency_changed(self) -> None:
+        self._cost_currency = self.currency_combo.currentData() or DEFAULT_CURRENCY
+        self._apply_labels()
+        self._populate_usage_dashboard()
 
     def _on_accept(self) -> None:
         self._api_keys[self._current_provider] = self.api_key_input.text().strip()
@@ -1387,13 +1438,18 @@ class SubtitleOverlayWindow(QWidget):
         super().__init__()
         load_dotenv(ENV_PATH)
 
+        valid_ui_langs = {code for code, _ in UI_LANGUAGES}
         self.ui_lang: str = os.getenv("UI_LANGUAGE", "zh-TW").strip()
-        if self.ui_lang not in {"en", "zh-TW"}:
+        if self.ui_lang not in valid_ui_langs:
             self.ui_lang = "en"
 
         self.theme: str = os.getenv("UI_THEME", DEFAULT_THEME).strip().lower()
         if self.theme not in VALID_THEMES:
             self.theme = DEFAULT_THEME
+
+        self.cost_currency: str = os.getenv("COST_CURRENCY", DEFAULT_CURRENCY).strip().upper()
+        if self.cost_currency not in VALID_CURRENCIES:
+            self.cost_currency = DEFAULT_CURRENCY
 
         self.provider: str = os.getenv("AI_PROVIDER", "gemini").strip().lower()
         if self.provider not in PROVIDER_ENV_MAP:
@@ -1987,10 +2043,12 @@ class SubtitleOverlayWindow(QWidget):
             font_size=self.font_size,
             theme=self.theme,
             usage_tracker=self.usage_tracker,
+            cost_currency=self.cost_currency,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.ui_lang = dlg.ui_lang_combo.currentData() or "en"
             self.theme = dlg.theme_combo.currentData() or DEFAULT_THEME
+            self.cost_currency = dlg.currency_combo.currentData() or DEFAULT_CURRENCY
             self.provider = dlg.provider_combo.currentData() or "gemini"
             self.model = dlg.model_combo.currentData() or DEFAULT_MODEL_BY_PROVIDER[self.provider]
             self.glossary = dlg.glossary_input.toPlainText().strip()
@@ -2012,6 +2070,7 @@ class SubtitleOverlayWindow(QWidget):
                     ENV_PATH.touch()
                 set_key(str(ENV_PATH), "UI_LANGUAGE", self.ui_lang)
                 set_key(str(ENV_PATH), "UI_THEME", self.theme)
+                set_key(str(ENV_PATH), "COST_CURRENCY", self.cost_currency)
                 set_key(str(ENV_PATH), "AI_PROVIDER", self.provider)
                 for pid, env_var in PROVIDER_ENV_MAP.items():
                     val = updated_keys.get(pid, "").strip()
