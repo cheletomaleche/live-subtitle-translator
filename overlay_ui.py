@@ -12,12 +12,15 @@ from dotenv import load_dotenv, set_key
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QMouseEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -25,6 +28,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizeGrip,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -42,6 +48,7 @@ from translators import (
     PROVIDER_OPTIONS,
     create_translator,
 )
+from usage_tracker import UsageTracker, format_token_count
 
 
 BASE_DIR = (
@@ -51,10 +58,213 @@ BASE_DIR = (
 )
 ENV_PATH = BASE_DIR / ".env"
 TRANSCRIPTS_DIR = BASE_DIR / "transcripts"
+USAGE_STATS_PATH = BASE_DIR / "usage_stats.json"
+
+
+def _dialog_stylesheet(theme: str) -> str:
+    if theme == "light":
+        return """
+            QDialog { background-color: #f8fafc; color: #0f172a; }
+            QLabel { color: #1e293b; }
+            QTabWidget::pane {
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+                background-color: #ffffff;
+                padding: 6px;
+            }
+            QTabBar::tab {
+                background-color: #e2e8f0;
+                color: #334155;
+                padding: 6px 14px;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                margin-right: 4px;
+            }
+            QTabBar::tab:selected {
+                background-color: #ffffff;
+                color: #0f172a;
+                font-weight: 600;
+            }
+            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 6px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #ffffff;
+                color: #0f172a;
+                selection-background-color: #2563eb;
+                selection-color: #ffffff;
+            }
+            QTableWidget {
+                background-color: #ffffff;
+                color: #0f172a;
+                gridline-color: #e2e8f0;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+            }
+            QHeaderView::section {
+                background-color: #f1f5f9;
+                color: #334155;
+                padding: 5px;
+                border: none;
+                border-bottom: 1px solid #cbd5e1;
+                font-weight: 600;
+            }
+            QFrame#statCard {
+                background-color: #f1f5f9;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+            }
+            QPushButton {
+                background-color: #2563eb;
+                color: white;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 14px;
+            }
+            QPushButton:hover { background-color: #1d4ed8; }
+            QPushButton#dangerBtn { background-color: #dc2626; }
+            QPushButton#dangerBtn:hover { background-color: #b91c1c; }
+        """
+    return """
+        QDialog { background-color: #1e2028; color: #f0f2f5; }
+        QLabel { color: #d8dce3; }
+        QTabWidget::pane {
+            border: 1px solid #353948;
+            border-radius: 8px;
+            background-color: #232630;
+            padding: 6px;
+        }
+        QTabBar::tab {
+            background-color: #2b2e3b;
+            color: #9aa4b8;
+            padding: 6px 14px;
+            border-top-left-radius: 6px;
+            border-top-right-radius: 6px;
+            margin-right: 4px;
+        }
+        QTabBar::tab:selected {
+            background-color: #353948;
+            color: #ffffff;
+            font-weight: 600;
+        }
+        QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
+            background-color: #2b2e3b;
+            color: #ffffff;
+            border: 1px solid #3f4456;
+            border-radius: 6px;
+            padding: 6px;
+        }
+        QComboBox QAbstractItemView {
+            background-color: #2b2e3b;
+            color: #ffffff;
+            selection-background-color: #3a7afe;
+        }
+        QTableWidget {
+            background-color: #1e2028;
+            color: #f0f2f5;
+            gridline-color: #353948;
+            border: 1px solid #3f4456;
+            border-radius: 6px;
+        }
+        QHeaderView::section {
+            background-color: #2b2e3b;
+            color: #cbd5e1;
+            padding: 5px;
+            border: none;
+            border-bottom: 1px solid #3f4456;
+            font-weight: 600;
+        }
+        QFrame#statCard {
+            background-color: #2b2e3b;
+            border: 1px solid #3f4456;
+            border-radius: 8px;
+        }
+        QPushButton {
+            background-color: #3a7afe;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            padding: 6px 14px;
+        }
+        QPushButton:hover { background-color: #4f88ff; }
+        QPushButton#dangerBtn { background-color: #c93b3b; }
+        QPushButton#dangerBtn:hover { background-color: #dc2626; }
+    """
+
+
+def _overlay_stylesheet(theme: str) -> str:
+    if theme == "light":
+        return """
+            #container {
+                background-color: rgba(248, 250, 252, 238);
+                border: 1px solid rgba(15, 23, 42, 42);
+                border-radius: 14px;
+            }
+            QPushButton {
+                background-color: rgba(15, 23, 42, 16);
+                color: #0f172a;
+                border: 1px solid rgba(15, 23, 42, 28);
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 12px;
+            }
+            QPushButton:hover {
+                background-color: rgba(15, 23, 42, 32);
+            }
+            QComboBox {
+                background-color: rgba(255, 255, 255, 210);
+                color: #0f172a;
+                border: 1px solid rgba(15, 23, 42, 32);
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 12px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #ffffff;
+                color: #0f172a;
+                selection-background-color: #2563eb;
+                selection-color: #ffffff;
+            }
+        """
+    return """
+        #container {
+            background-color: rgba(18, 20, 26, 224);
+            border: 1px solid rgba(255, 255, 255, 38);
+            border-radius: 14px;
+        }
+        QPushButton {
+            background-color: rgba(255, 255, 255, 22);
+            color: #f0f2f5;
+            border: 1px solid rgba(255, 255, 255, 28);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+        }
+        QPushButton:hover {
+            background-color: rgba(255, 255, 255, 42);
+        }
+        QComboBox {
+            background-color: rgba(255, 255, 255, 22);
+            color: #f0f2f5;
+            border: 1px solid rgba(255, 255, 255, 28);
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-size: 12px;
+        }
+        QComboBox QAbstractItemView {
+            background-color: #1e2028;
+            color: #f0f2f5;
+            selection-background-color: #3a7afe;
+        }
+    """
 
 
 class SettingsDialog(QDialog):
-    """Settings modal for UI language, AI provider (Gemini/OpenAI/Claude), model, API keys, audio, and glossary."""
+    """Settings modal with General tab (language, theme, provider, model, audio, glossary) and Usage Dashboard tab."""
 
     def __init__(
         self,
@@ -66,38 +276,28 @@ class SettingsDialog(QDialog):
         glossary: str,
         selected_source: tuple[str, int | None, str],
         font_size: int,
+        theme: str = "dark",
+        usage_tracker: UsageTracker | None = None,
     ) -> None:
         super().__init__(parent)
         self._ui_lang = ui_lang
+        self._theme = theme if theme in {"dark", "light"} else "dark"
         self._api_keys = dict(api_keys)
         self._current_provider = provider
         self._selected_source = selected_source
+        self._usage_tracker = usage_tracker
 
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-        self.setMinimumWidth(520)
-        self.setStyleSheet(
-            """
-            QDialog { background-color: #1e2028; color: #f0f2f5; }
-            QLabel { color: #d8dce3; }
-            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
-                background-color: #2b2e3b;
-                color: #ffffff;
-                border: 1px solid #3f4456;
-                border-radius: 6px;
-                padding: 6px;
-            }
-            QPushButton {
-                background-color: #3a7afe;
-                color: white;
-                border: none;
-                border-radius: 6px;
-                padding: 6px 14px;
-            }
-            QPushButton:hover { background-color: #4f88ff; }
-            """
-        )
+        self.setMinimumWidth(620)
+        self.setMinimumHeight(520)
 
         layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+
+        # --- Tab 1: General Settings ---
+        general_tab = QWidget()
+        general_layout = QVBoxLayout(general_tab)
         self.form = QFormLayout()
 
         # UI Language
@@ -108,6 +308,15 @@ class SettingsDialog(QDialog):
         ui_idx = max(0, self.ui_lang_combo.findData(ui_lang))
         self.ui_lang_combo.setCurrentIndex(ui_idx)
         self.form.addRow(self.ui_lang_label, self.ui_lang_combo)
+
+        # Theme (Dark / Light)
+        self.theme_label = QLabel()
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("", "dark")
+        self.theme_combo.addItem("", "light")
+        theme_idx = max(0, self.theme_combo.findData(self._theme))
+        self.theme_combo.setCurrentIndex(theme_idx)
+        self.form.addRow(self.theme_label, self.theme_combo)
 
         # AI Provider
         self.provider_label = QLabel()
@@ -132,7 +341,6 @@ class SettingsDialog(QDialog):
         # Provider hint note
         self.provider_note = QLabel()
         self.provider_note.setWordWrap(True)
-        self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
         self.form.addRow("", self.provider_note)
 
         # Audio source (System Loopback + Process Loopback apps/browsers)
@@ -149,7 +357,6 @@ class SettingsDialog(QDialog):
 
         self.loopback_note = QLabel()
         self.loopback_note.setWordWrap(True)
-        self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
         self.form.addRow("", self.loopback_note)
 
         # Font size
@@ -162,10 +369,62 @@ class SettingsDialog(QDialog):
         # Glossary
         self.glossary_label = QLabel()
         self.glossary_input = QPlainTextEdit(glossary)
-        self.glossary_input.setMaximumHeight(90)
+        self.glossary_input.setMaximumHeight(85)
         self.form.addRow(self.glossary_label, self.glossary_input)
 
-        layout.addLayout(self.form)
+        general_layout.addLayout(self.form)
+        self.tabs.addTab(general_tab, "")
+
+        # --- Tab 2: Usage Dashboard ---
+        usage_tab = QWidget()
+        usage_layout = QVBoxLayout(usage_tab)
+        usage_layout.setSpacing(10)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(8)
+        self._stat_labels: dict[str, tuple[QLabel, QLabel]] = {}
+        for key in ("in", "out", "total", "reqs"):
+            card = QFrame()
+            card.setObjectName("statCard")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(10, 8, 10, 8)
+            card_layout.setSpacing(2)
+            lbl_title = QLabel()
+            lbl_title.setStyleSheet("font-size: 11px; opacity: 0.8;")
+            lbl_val = QLabel("0")
+            lbl_val.setStyleSheet("font-size: 16px; font-weight: 700;")
+            card_layout.addWidget(lbl_title)
+            card_layout.addWidget(lbl_val)
+            cards_row.addWidget(card)
+            self._stat_labels[key] = (lbl_title, lbl_val)
+        usage_layout.addLayout(cards_row)
+
+        self.usage_table = QTableWidget(0, 7)
+        self.usage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.usage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.usage_table.verticalHeader().setVisible(False)
+        self.usage_table.horizontalHeader().setStretchLastSection(True)
+        self.usage_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.usage_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        usage_layout.addWidget(self.usage_table, 1)
+
+        self.dash_empty_label = QLabel()
+        self.dash_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        usage_layout.addWidget(self.dash_empty_label)
+
+        dash_btn_row = QHBoxLayout()
+        dash_btn_row.addStretch()
+        self.dash_refresh_btn = QPushButton()
+        self.dash_refresh_btn.clicked.connect(self._populate_usage_dashboard)
+        dash_btn_row.addWidget(self.dash_refresh_btn)
+
+        self.dash_reset_btn = QPushButton()
+        self.dash_reset_btn.setObjectName("dangerBtn")
+        self.dash_reset_btn.clicked.connect(self._on_reset_usage)
+        dash_btn_row.addWidget(self.dash_reset_btn)
+        usage_layout.addLayout(dash_btn_row)
+
+        self.tabs.addTab(usage_tab, "")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -176,10 +435,13 @@ class SettingsDialog(QDialog):
 
         self._populate_models(provider, model)
         self._populate_devices()
+        self._apply_dialog_theme()
         self._apply_labels()
+        self._populate_usage_dashboard()
 
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
 
     def _populate_models(self, provider: str, selected_model: str | None = None) -> None:
         self.model_combo.clear()
@@ -231,13 +493,31 @@ class SettingsDialog(QDialog):
 
         self.device_combo.setCurrentIndex(selected_row)
 
+    def _apply_dialog_theme(self) -> None:
+        self.setStyleSheet(_dialog_stylesheet(self._theme))
+        if self._theme == "light":
+            self.provider_note.setStyleSheet("color: #0369a1; font-size: 11px;")
+            self.loopback_note.setStyleSheet("color: #15803d; font-size: 11px;")
+            self.dash_empty_label.setStyleSheet("color: #64748b; font-size: 12px;")
+        else:
+            self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
+            self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
+            self.dash_empty_label.setStyleSheet("color: #9aa4b8; font-size: 12px;")
+
     def _apply_labels(self) -> None:
         lang = self._ui_lang
         provider = self.provider_combo.currentData() or "gemini"
         provider_name = PROVIDER_NAME_MAP.get(provider, provider)
 
         self.setWindowTitle(tr(lang, "settings_title"))
+        self.tabs.setTabText(0, tr(lang, "tab_general"))
+        self.tabs.setTabText(1, tr(lang, "tab_usage"))
+
         self.ui_lang_label.setText(tr(lang, "label_ui_lang"))
+        self.theme_label.setText(tr(lang, "label_theme"))
+        self.theme_combo.setItemText(0, tr(lang, "theme_dark"))
+        self.theme_combo.setItemText(1, tr(lang, "theme_light"))
+
         self.provider_label.setText(tr(lang, "label_provider"))
         self.model_label.setText(tr(lang, "label_model"))
         self.api_key_label.setText(tr(lang, "label_api_key", provider=provider_name))
@@ -255,6 +535,74 @@ class SettingsDialog(QDialog):
         }.get(provider, "gemini_asr_note")
         self.provider_note.setText(tr(lang, note_key))
 
+        # Usage dashboard labels
+        self._stat_labels["in"][0].setText(tr(lang, "dash_total_in"))
+        self._stat_labels["out"][0].setText(tr(lang, "dash_total_out"))
+        self._stat_labels["total"][0].setText(tr(lang, "dash_total_tokens"))
+        self._stat_labels["reqs"][0].setText(tr(lang, "dash_total_reqs"))
+        self.usage_table.setHorizontalHeaderLabels(
+            [
+                tr(lang, "dash_col_provider"),
+                tr(lang, "dash_col_model"),
+                tr(lang, "dash_col_in"),
+                tr(lang, "dash_col_out"),
+                tr(lang, "dash_col_total"),
+                tr(lang, "dash_col_reqs"),
+                tr(lang, "dash_col_last"),
+            ]
+        )
+        self.dash_empty_label.setText(tr(lang, "dash_empty"))
+        self.dash_refresh_btn.setText(tr(lang, "dash_refresh"))
+        self.dash_reset_btn.setText(tr(lang, "dash_reset"))
+
+    def _populate_usage_dashboard(self) -> None:
+        if self._usage_tracker is None:
+            rows = []
+            totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "requests": 0}
+        else:
+            self._usage_tracker.load()
+            rows = self._usage_tracker.get_all()
+            totals = self._usage_tracker.get_totals()
+
+        self._stat_labels["in"][1].setText(f"{totals['input_tokens']:,}")
+        self._stat_labels["out"][1].setText(f"{totals['output_tokens']:,}")
+        self._stat_labels["total"][1].setText(f"{totals['total_tokens']:,}")
+        self._stat_labels["reqs"][1].setText(f"{totals['requests']:,}")
+
+        self.usage_table.setRowCount(len(rows))
+        self.dash_empty_label.setVisible(len(rows) == 0)
+
+        for r_idx, row in enumerate(rows):
+            prov_display = PROVIDER_NAME_MAP.get(row["provider"], row["provider"])
+            vals = [
+                prov_display,
+                row["model"],
+                f"{row['input_tokens']:,}",
+                f"{row['output_tokens']:,}",
+                f"{row['total_tokens']:,}",
+                f"{row['requests']:,}",
+                row["last_used"],
+            ]
+            for c_idx, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                if c_idx in (2, 3, 4, 5):
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.usage_table.setItem(r_idx, c_idx, item)
+
+    def _on_reset_usage(self) -> None:
+        if self._usage_tracker is None:
+            return
+        reply = QMessageBox.question(
+            self,
+            tr(self._ui_lang, "dash_reset_confirm_title"),
+            tr(self._ui_lang, "dash_reset_confirm_msg"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._usage_tracker.reset()
+            self._populate_usage_dashboard()
+
     def _on_provider_changed(self) -> None:
         # Save currently typed key before switching provider view
         self._api_keys[self._current_provider] = self.api_key_input.text().strip()
@@ -267,6 +615,10 @@ class SettingsDialog(QDialog):
         self._ui_lang = self.ui_lang_combo.currentData() or "en"
         self._populate_devices()
         self._apply_labels()
+
+    def _on_theme_changed(self) -> None:
+        self._theme = self.theme_combo.currentData() or "dark"
+        self._apply_dialog_theme()
 
     def _on_accept(self) -> None:
         self._api_keys[self._current_provider] = self.api_key_input.text().strip()
@@ -284,6 +636,7 @@ class SubtitleOverlayWindow(QWidget):
     sig_turn_complete = Signal()
     sig_status = Signal(str)
     sig_error = Signal(str)
+    sig_usage = Signal(int, int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -292,6 +645,10 @@ class SubtitleOverlayWindow(QWidget):
         self.ui_lang: str = os.getenv("UI_LANGUAGE", "zh-TW").strip()
         if self.ui_lang not in {"en", "zh-TW"}:
             self.ui_lang = "en"
+
+        self.theme: str = os.getenv("UI_THEME", "dark").strip().lower()
+        if self.theme not in {"dark", "light"}:
+            self.theme = "dark"
 
         self.provider: str = os.getenv("AI_PROVIDER", "gemini").strip().lower()
         if self.provider not in PROVIDER_ENV_MAP:
@@ -306,6 +663,11 @@ class SubtitleOverlayWindow(QWidget):
         self.target_pid: int | None = None
         self.target_app_name: str = ""
         self.font_size: int = 18
+
+        self.usage_tracker = UsageTracker(USAGE_STATS_PATH)
+        self._session_in_tokens: int = 0
+        self._session_out_tokens: int = 0
+        self._session_requests: int = 0
 
         self._translator = None
         self._is_running = False
@@ -326,6 +688,7 @@ class SubtitleOverlayWindow(QWidget):
 
         self._init_ui()
         self._connect_signals()
+        self._apply_theme()
         self._apply_ui_language()
 
     @property
@@ -339,46 +702,13 @@ class SubtitleOverlayWindow(QWidget):
             | Qt.WindowType.Window
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(820, 240)
+        self.resize(920, 250)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
         self.container = QWidget()
         self.container.setObjectName("container")
-        self.container.setStyleSheet(
-            """
-            #container {
-                background-color: rgba(18, 20, 26, 224);
-                border: 1px solid rgba(255, 255, 255, 38);
-                border-radius: 14px;
-            }
-            QPushButton {
-                background-color: rgba(255, 255, 255, 22);
-                color: #f0f2f5;
-                border: 1px solid rgba(255, 255, 255, 28);
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 12px;
-            }
-            QPushButton:hover {
-                background-color: rgba(255, 255, 255, 42);
-            }
-            QComboBox {
-                background-color: rgba(255, 255, 255, 22);
-                color: #f0f2f5;
-                border: 1px solid rgba(255, 255, 255, 28);
-                border-radius: 6px;
-                padding: 4px 8px;
-                font-size: 12px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #1e2028;
-                color: #f0f2f5;
-                selection-background-color: #3a7afe;
-            }
-            """
-        )
         outer.addWidget(self.container)
 
         main_layout = QVBoxLayout(self.container)
@@ -390,7 +720,6 @@ class SubtitleOverlayWindow(QWidget):
         top_bar.setSpacing(6)
 
         self.title_label = QLabel()
-        self.title_label.setStyleSheet("color: #9aa4b8; font-size: 12px; font-weight: 600;")
         top_bar.addWidget(self.title_label)
 
         self.lang_combo = QComboBox()
@@ -403,6 +732,9 @@ class SubtitleOverlayWindow(QWidget):
             "background-color: #1f8b4c; color: white; border: none; font-weight: 600;"
         )
         top_bar.addWidget(self.toggle_btn)
+
+        self.token_badge = QLabel()
+        top_bar.addWidget(self.token_badge)
 
         top_bar.addStretch()
 
@@ -456,6 +788,63 @@ class SubtitleOverlayWindow(QWidget):
         bottom_bar.addWidget(grip)
         main_layout.addLayout(bottom_bar)
 
+    def _apply_theme(self) -> None:
+        self.container.setStyleSheet(_overlay_stylesheet(self.theme))
+        if self.theme == "light":
+            self.title_label.setStyleSheet("color: #334155; font-size: 12px; font-weight: 600;")
+            self.token_badge.setStyleSheet(
+                "background-color: rgba(15, 23, 42, 12); color: #334155; "
+                "border: 1px solid rgba(15, 23, 42, 24); border-radius: 6px; "
+                "padding: 3px 8px; font-size: 11px; font-weight: 600;"
+            )
+            self.subtitle_view.setStyleSheet(
+                "QTextEdit { background-color: transparent; color: #0f172a; selection-background-color: #2563eb; }"
+            )
+            self.status_label.setStyleSheet("color: #475569; font-size: 11px;")
+        else:
+            self.title_label.setStyleSheet("color: #9aa4b8; font-size: 12px; font-weight: 600;")
+            self.token_badge.setStyleSheet(
+                "background-color: rgba(255, 255, 255, 16); color: #cbd5e1; "
+                "border: 1px solid rgba(255, 255, 255, 24); border-radius: 6px; "
+                "padding: 3px 8px; font-size: 11px; font-weight: 600;"
+            )
+            self.subtitle_view.setStyleSheet(
+                "QTextEdit { background-color: transparent; color: #ffffff; selection-background-color: #3a7afe; }"
+            )
+            self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
+
+        if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
+            hint_color = "#475569" if self.theme == "light" else "#8e96a8"
+            self.subtitle_view.setHtml(
+                f"<div style='color:{hint_color}; font-size:14px;'>{tr(self.ui_lang, 'welcome_hint')}</div>"
+            )
+        else:
+            self._rebuild_history_html()
+            self._render_subtitles()
+
+    def _update_token_badge(self) -> None:
+        total = self._session_in_tokens + self._session_out_tokens
+        self.token_badge.setText(
+            tr(
+                self.ui_lang,
+                "token_badge",
+                inp=format_token_count(self._session_in_tokens),
+                out=format_token_count(self._session_out_tokens),
+                total=format_token_count(total),
+                reqs=self._session_requests,
+            )
+        )
+        self.token_badge.setToolTip(
+            tr(
+                self.ui_lang,
+                "token_tooltip",
+                inp=self._session_in_tokens,
+                out=self._session_out_tokens,
+                total=total,
+                reqs=self._session_requests,
+            )
+        )
+
     def _apply_ui_language(self) -> None:
         lang = self.ui_lang
         provider_name = PROVIDER_NAME_MAP.get(self.provider, self.provider)
@@ -470,10 +859,12 @@ class SubtitleOverlayWindow(QWidget):
         self.min_btn.setToolTip(tr(lang, "min_tooltip"))
         self.max_btn.setToolTip(tr(lang, "max_tooltip"))
         self.close_btn.setToolTip(tr(lang, "close_tooltip"))
+        self._update_token_badge()
 
         if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
+            hint_color = "#475569" if self.theme == "light" else "#8e96a8"
             self.subtitle_view.setHtml(
-                f"<div style='color:#8e96a8; font-size:14px;'>{tr(lang, 'welcome_hint')}</div>"
+                f"<div style='color:{hint_color}; font-size:14px;'>{tr(lang, 'welcome_hint')}</div>"
             )
         else:
             self._rebuild_history_html()
@@ -507,6 +898,7 @@ class SubtitleOverlayWindow(QWidget):
         self.sig_turn_complete.connect(self._handle_turn_complete)
         self.sig_status.connect(self._handle_status)
         self.sig_error.connect(self._handle_error)
+        self.sig_usage.connect(self._handle_usage)
 
     def _toggle_maximize(self) -> None:
         if self.isMaximized():
@@ -575,6 +967,7 @@ class SubtitleOverlayWindow(QWidget):
             on_turn_complete=self.sig_turn_complete.emit,
             on_status=self.sig_status.emit,
             on_error=self.sig_error.emit,
+            on_usage=self.sig_usage.emit,
         )
         self._translator.start()
         self._is_running = True
@@ -608,6 +1001,10 @@ class SubtitleOverlayWindow(QWidget):
         self._segment_start_time = None
         self._autosave_path = None
         self._session_start_time = None
+        self._session_in_tokens = 0
+        self._session_out_tokens = 0
+        self._session_requests = 0
+        self._update_token_badge()
         self.subtitle_view.clear()
 
     def _collect_entries_for_export(self) -> list[dict]:
@@ -746,9 +1143,12 @@ class SubtitleOverlayWindow(QWidget):
             glossary=self.glossary,
             selected_source=current_source,
             font_size=self.font_size,
+            theme=self.theme,
+            usage_tracker=self.usage_tracker,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.ui_lang = dlg.ui_lang_combo.currentData() or "en"
+            self.theme = dlg.theme_combo.currentData() or "dark"
             self.provider = dlg.provider_combo.currentData() or "gemini"
             self.model = dlg.model_combo.currentData() or DEFAULT_MODEL_BY_PROVIDER[self.provider]
             self.glossary = dlg.glossary_input.toPlainText().strip()
@@ -769,6 +1169,7 @@ class SubtitleOverlayWindow(QWidget):
                 if not ENV_PATH.exists():
                     ENV_PATH.touch()
                 set_key(str(ENV_PATH), "UI_LANGUAGE", self.ui_lang)
+                set_key(str(ENV_PATH), "UI_THEME", self.theme)
                 set_key(str(ENV_PATH), "AI_PROVIDER", self.provider)
                 for pid, env_var in PROVIDER_ENV_MAP.items():
                     val = updated_keys.get(pid, "").strip()
@@ -783,6 +1184,7 @@ class SubtitleOverlayWindow(QWidget):
                     tr(self.ui_lang, "save_error_msg", err=exc),
                 )
 
+            self._apply_theme()
             self._apply_ui_language()
 
             if self._is_running:
@@ -799,22 +1201,30 @@ class SubtitleOverlayWindow(QWidget):
         sb.setValue(sb.maximum())
 
     def _format_block(self, orig: str, trans: str) -> str:
-        orig_sz = max(12, self.font_size - 4)
-        trans_sz = self.font_size
+        sz = self.font_size
         orig_tag = tr(self.ui_lang, "orig_tag")
         trans_tag = tr(self.ui_lang, "trans_tag")
+        if self.theme == "light":
+            border_color = "rgba(15,23,42,0.12)"
+            orig_color, orig_tag_color = "#0369a1", "#0284c7"
+            trans_color, trans_tag_color = "#b45309", "#d97706"
+        else:
+            border_color = "rgba(255,255,255,0.10)"
+            orig_color, orig_tag_color = "#7dd3fc", "#38bdf8"
+            trans_color, trans_tag_color = "#fde047", "#facc15"
+
         parts = [
-            "<div style='margin-bottom:10px; padding-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.08);'>"
+            f"<div style='margin-bottom:10px; padding-bottom:6px; border-bottom:1px solid {border_color};'>"
         ]
         if orig.strip():
             parts.append(
-                f"<div style='color:#7dd3fc; font-size:{orig_sz}px; line-height:1.35;'>"
-                f"<span style='color:#38bdf8; font-weight:700;'>{orig_tag}</span> {self._escape(orig.strip())}</div>"
+                f"<div style='color:{orig_color}; font-size:{sz}px; font-weight:600; line-height:1.4;'>"
+                f"<span style='color:{orig_tag_color}; font-weight:700;'>{orig_tag}</span> {self._escape(orig.strip())}</div>"
             )
         if trans.strip():
             parts.append(
-                f"<div style='color:#fde047; font-size:{trans_sz}px; font-weight:700; line-height:1.4; margin-top:2px;'>"
-                f"<span style='color:#facc15;'>{trans_tag}</span> {self._escape(trans.strip())}</div>"
+                f"<div style='color:{trans_color}; font-size:{sz}px; font-weight:700; line-height:1.4; margin-top:2px;'>"
+                f"<span style='color:{trans_tag_color};'>{trans_tag}</span> {self._escape(trans.strip())}</div>"
             )
         parts.append("</div>")
         return "".join(parts)
@@ -892,12 +1302,27 @@ class SubtitleOverlayWindow(QWidget):
         self._flush_current_turn()
 
     def _handle_status(self, msg: str) -> None:
-        self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
+        status_color = "#475569" if self.theme == "light" else "#8e96a8"
+        self.status_label.setStyleSheet(f"color: {status_color}; font-size: 11px;")
         self.status_label.setText(msg)
 
     def _handle_error(self, msg: str) -> None:
-        self.status_label.setStyleSheet("color: #ff7b7b; font-size: 11px;")
+        err_color = "#dc2626" if self.theme == "light" else "#ff7b7b"
+        self.status_label.setStyleSheet(f"color: {err_color}; font-size: 11px;")
         self.status_label.setText(msg)
+
+    def _handle_usage(self, input_tokens: int, output_tokens: int, requests: int) -> None:
+        self._session_in_tokens += max(0, int(input_tokens))
+        self._session_out_tokens += max(0, int(output_tokens))
+        self._session_requests += max(0, int(requests))
+        self._update_token_badge()
+        self.usage_tracker.record(
+            self.provider,
+            self.model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            requests=requests,
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and not self.isMaximized():

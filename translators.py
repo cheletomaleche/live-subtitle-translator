@@ -90,6 +90,7 @@ class _BufferedUtteranceTranslator:
         on_turn_complete: Callable[[], None] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_error: Callable[[str], None] | None = None,
+        on_usage: Callable[[int, int, int], None] | None = None,
     ) -> None:
         self.api_key = api_key
         self.target_language = target_language
@@ -106,6 +107,7 @@ class _BufferedUtteranceTranslator:
         self.on_turn_complete = on_turn_complete
         self.on_status = on_status
         self.on_error = on_error
+        self.on_usage = on_usage
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -354,6 +356,11 @@ class GeminiBatchTranslator(_BufferedUtteranceTranslator):
                 )
                 if self._stop_event.is_set():
                     break
+                um = getattr(response, "usage_metadata", None)
+                if self.on_usage:
+                    in_tok = int(getattr(um, "prompt_token_count", 0) or 0) if um else 0
+                    out_tok = int(getattr(um, "candidates_token_count", 0) or 0) if um else 0
+                    self.on_usage(in_tok, out_tok, 1)
                 orig, trans = self._parse_json_response(response.text or "")
                 trans = self._normalize_output(trans)
                 if not orig and not trans:
@@ -388,12 +395,14 @@ class OpenAITranslator(_BufferedUtteranceTranslator):
         payload = {
             "model": self.model or "gpt-4o-mini",
             "stream": True,
+            "stream_options": {"include_usage": True},
             "temperature": 0.2,
             "messages": [
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": text},
             ],
         }
+        usage_reported = False
         with client.stream(
             "POST",
             "https://api.openai.com/v1/chat/completions",
@@ -417,11 +426,21 @@ class OpenAITranslator(_BufferedUtteranceTranslator):
                     break
                 try:
                     event = json.loads(data_str)
-                    delta = event["choices"][0]["delta"].get("content", "")
-                    if delta and self.on_translated:
-                        self.on_translated(self._normalize_output(delta))
+                    usage = event.get("usage")
+                    if isinstance(usage, dict) and self.on_usage:
+                        in_tok = int(usage.get("prompt_tokens", 0) or 0)
+                        out_tok = int(usage.get("completion_tokens", 0) or 0)
+                        self.on_usage(in_tok, out_tok, 1)
+                        usage_reported = True
+                    choices = event.get("choices") or []
+                    if choices:
+                        delta = choices[0].get("delta", {}).get("content", "")
+                        if delta and self.on_translated:
+                            self.on_translated(self._normalize_output(delta))
                 except (KeyError, IndexError, json.JSONDecodeError):
                     continue
+        if not usage_reported and self.on_usage:
+            self.on_usage(0, 0, 1)
 
 
 class ClaudeTranslator(_BufferedUtteranceTranslator):
@@ -455,6 +474,8 @@ class ClaudeTranslator(_BufferedUtteranceTranslator):
             "system": sys_prompt,
             "messages": [{"role": "user", "content": text}],
         }
+        in_tok = 0
+        out_tok = 0
         with client.stream(
             "POST",
             "https://api.anthropic.com/v1/messages",
@@ -477,12 +498,21 @@ class ClaudeTranslator(_BufferedUtteranceTranslator):
                 data_str = line[6:].strip()
                 try:
                     event = json.loads(data_str)
-                    if event.get("type") == "content_block_delta":
+                    ev_type = event.get("type")
+                    if ev_type == "message_start":
+                        u = event.get("message", {}).get("usage", {})
+                        in_tok = int(u.get("input_tokens", 0) or 0)
+                    elif ev_type == "message_delta":
+                        u = event.get("usage", {})
+                        out_tok = int(u.get("output_tokens", 0) or 0)
+                    elif ev_type == "content_block_delta":
                         delta = event.get("delta", {}).get("text", "")
                         if delta and self.on_translated:
                             self.on_translated(self._normalize_output(delta))
                 except json.JSONDecodeError:
                     continue
+        if self.on_usage:
+            self.on_usage(in_tok, out_tok, 1)
 
 
 def create_translator(
@@ -501,6 +531,7 @@ def create_translator(
     on_turn_complete: Callable[[], None] | None = None,
     on_status: Callable[[str], None] | None = None,
     on_error: Callable[[str], None] | None = None,
+    on_usage: Callable[[int, int, int], None] | None = None,
 ):
     """Factory that creates the matching translator backend for Gemini, OpenAI, or Claude."""
     selected_model = model or DEFAULT_MODEL_BY_PROVIDER.get(provider, GEMINI_DEFAULT_MODEL)
@@ -518,6 +549,7 @@ def create_translator(
         on_turn_complete=on_turn_complete,
         on_status=on_status,
         on_error=on_error,
+        on_usage=on_usage,
     )
     if provider == "openai":
         return OpenAITranslator(**common_kwargs)

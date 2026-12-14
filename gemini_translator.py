@@ -97,6 +97,7 @@ class GeminiLiveTranslator:
         on_turn_complete: Callable[[], None] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_error: Callable[[str], None] | None = None,
+        on_usage: Callable[[int, int, int], None] | None = None,
     ) -> None:
         self.api_key = api_key
         self.target_language = target_language
@@ -112,6 +113,7 @@ class GeminiLiveTranslator:
         self.on_turn_complete = on_turn_complete
         self.on_status = on_status
         self.on_error = on_error
+        self.on_usage = on_usage
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -255,6 +257,21 @@ class GeminiLiveTranslator:
             async for response in session.receive():
                 if self._stop_event.is_set():
                     return
+
+                usage = getattr(response, "usage_metadata", None)
+                if usage and self.on_usage:
+                    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+                    out_tok = int(
+                        getattr(usage, "response_token_count", 0)
+                        or getattr(usage, "candidates_token_count", 0)
+                        or 0
+                    )
+                    if out_tok == 0:
+                        total_tok = int(getattr(usage, "total_token_count", 0) or 0)
+                        if total_tok > in_tok:
+                            out_tok = total_tok - in_tok
+                    if in_tok > 0 or out_tok > 0:
+                        self.on_usage(in_tok, out_tok, 1)
 
                 content = getattr(response, "server_content", None)
                 if not content:
