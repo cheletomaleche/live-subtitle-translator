@@ -2,6 +2,13 @@
 
 All notable changes to **Live Meeting Subtitle Translator** are documented in this file.
 
+## [v1.5.0] - 2026-12-15
+### Added
+- **西班牙文介面語言（`Español`）**：於 `i18n.py` 新增完整西班牙文（`es`）UI 翻譯，並於 `overlay_ui.py` 支援 `UI_LANGUAGE=es` 即時切換與保存。
+- **API 預估費用支援多幣別（`TWD` / `USD` / `EUR`）**：
+  - `usage_tracker.py` 新增 `estimate_cost_usd`、`estimate_cost_eur`、`format_currency` 與 `SUPPORTED_CURRENCIES`，於 `get_all()` / `get_totals()` 同時提供三種幣別預估費用。
+  - **📊 用量總覽 Dashboard** 左下角新增幣別切換選單（`TWD (NT$)`、`USD ($)`、`EUR (€)`），即時更新預估總費用卡片與模型費用欄位並自動保存於 `.env` `COST_CURRENCY`；滑鼠懸停於費用卡片或表格欄位會以 Tooltip 同時顯示三幣別換算參考。
+
 ## [v1.4.0] - 2026-12-14
 ### Added
 - **賽博龐克預設主題（`⚡ 賽博龐克 (Neon Noir)`）**：

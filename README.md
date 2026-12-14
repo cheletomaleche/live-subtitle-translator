@@ -8,7 +8,7 @@
 
 A system-level, cross-platform real-time bilingual subtitle overlay for **Zoom, Microsoft Teams, Google Meet, browsers, YouTube**, or any Windows audio source.
 
-It captures system output audio directly via **Windows WASAPI Loopback** (no browser extensions or virtual audio cables required) and supports **Google Gemini Live API**, **OpenAI (GPT)**, and **Anthropic (Claude)** with a switchable **English / Traditional Chinese** interface.
+It captures system output audio directly via **Windows WASAPI Loopback** (no browser extensions or virtual audio cables required) and supports **Google Gemini Live API**, **OpenAI (GPT)**, and **Anthropic (Claude)** with a switchable **English / Traditional Chinese / Spanish** interface.
 
 ### Features
 
@@ -18,8 +18,8 @@ It captures system output audio directly via **Windows WASAPI Loopback** (no bro
     - **Budget Mode**: Segmented `generateContent` JSON text translation (`gemini-3.5-flash-lite`, `gemini-3.5-flash`) with 2-segment context — zero audio output tokens, no compounding re-billing
   - **OpenAI (GPT)** (`OPENAI_API_KEY`): `gpt-4o-mini-transcribe` STT + streaming GPT translation (`gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o`, `gpt-4.1`)
   - **Anthropic (Claude)** (`ANTHROPIC_API_KEY`): Speech-to-Text (built-in free ASR, or OpenAI Whisper if `OPENAI_API_KEY` is also configured) + streaming Claude translation (`claude-3-5-haiku-latest`, `claude-sonnet-4-20250514`, `claude-3-7-sonnet-latest`)
-- **Live Token Counter & Usage Dashboard**: Real-time session Input/Output/Total tokens & request counter next to **▶ Start**, plus a persistent per-model **📊 Usage Dashboard** tab in **⚙ Settings**.
-- **Cyberpunk (Neon Noir) Default Theme, Dark / Light & Bilingual UI**: Ships with the **⚡ Cyberpunk (Neon Noir)** HUD theme by default, while keeping native **🌙 Dark** and **☀️ Light** themes plus **English** / **繁體中文** instantly switchable in **⚙ Settings**.
+- **Live Token Counter & Multi-Currency Usage Dashboard**: Real-time session Input/Output/Total tokens & request counter next to **▶ Start**, plus a persistent per-model **📊 Usage Dashboard** tab in **⚙ Settings** with switchable **TWD (`NT$`) / USD (`$`) / EUR (`€`)** estimated cost display and multi-currency hover tooltips.
+- **Cyberpunk (Neon Noir) Default Theme, Dark / Light & Trilingual UI**: Ships with the **⚡ Cyberpunk (Neon Noir)** HUD theme by default, while keeping native **🌙 Dark** and **☀️ Light** themes plus **English** / **繁體中文** / **Español** instantly switchable in **⚙ Settings**.
 - **OS-Level & Per-App Audio Capture (Process Loopback + Adaptive VAD)**: Capture overall system output OR target a specific app/browser (e.g., `brave.exe`, `chrome.exe`, `Zoom.exe`, `ms-teams.exe`) via Windows Process Loopback — works even when **Windows Master Mute (🔇) is ON**, with an **Adaptive VAD Gate** (300ms pre-roll + 450ms hangover) that suppresses silence and background noise completely.
 - **Equal-Size High-Contrast Floating Overlay**: Always-on-top, translucent, draggable, resizable, with Minimize (`—`) and Maximize/Restore (`□`) controls; Original and Translated subtitles share the exact same font size with theme-aware high-contrast colors.
 - **Auto-Saved & Exportable Transcripts**: Auto-saves every utterance (with 12s/20s auto-segmentation for continuous speech) to `transcripts/transcript_YYYYMMDD_HHMMSS.md` and exports to **Markdown (`.md`)**, **Plain Text (`.txt`)**, or **SRT (`.srt`)**.
@@ -52,7 +52,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 #### 3. Configure API Key & Start
 
 1. Click **⚙ Settings** in the top bar.
-2. Choose your **UI Language** (`English` or `繁體中文`).
+2. Choose your **UI Language** (`English`, `繁體中文`, or `Español`).
 3. Select your **AI Provider** (`Google Gemini`, `OpenAI (GPT)`, or `Anthropic (Claude)`) and **Model**.
 4. Paste your API key and click **Save** (stored locally in `.env`).
 5. Click **▶ Start** to begin live subtitles and translation.
@@ -69,6 +69,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
+- **v1.5.0** *(2026-12-15)* — Added **Spanish (`Español`)** UI localization alongside English and Traditional Chinese; added **USD (`$`)** and **EUR (`€`)** estimated API cost calculation with a persistent currency switcher (`TWD` / `USD` / `EUR`, saved to `.env` `COST_CURRENCY`) and 3-currency reference tooltips in the Usage Dashboard.
 - **v1.4.0** *(2026-12-14)* — Added **⚡ Cyberpunk (Neon Noir)** as the new default theme (custom obsidian glass HUD, electric cyan/magenta accents & corner brackets, micro-scanlines, neon-yellow Token Counter & Est. Cost card, and equal-size high-contrast `[Original]`/`[Translated]` rails) while keeping native **🌙 Dark** and **☀️ Light** panels intact and selectable in Settings.
 - **v1.3.1** *(2026-12-14)* — Fixed Gemini Live API token double-counting by tracking per-session cumulative deltas (and counting 1 request per Live session); added **Est. Cost (NT$)** summary card and column in the Usage Dashboard.
 - **v1.3.0** *(2026-12-14)* — Live session token counter (`In / Out / Total / Requests`) next to **▶ Start**, persistent per-model **📊 Usage Dashboard** tab in Settings, **Dark / Light** theme switcher, and equal font size with high-contrast colors for both Original and Translated subtitles.
@@ -85,7 +86,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
 這是一款系統層級、跨平台的即時雙語字幕懸浮工具，適用於 **Zoom、Microsoft Teams、Google Meet、瀏覽器、YouTube** 或任何 Windows 音訊來源。
 
-透過 **Windows WASAPI Loopback** 直接擷取系統輸出音訊（不需安裝瀏覽器外掛或虛擬音效卡），並支援 **Google Gemini Live API**、**OpenAI (GPT)** 與 **Anthropic (Claude)**，同時提供 **繁體中文 / English** 雙語介面即時切換。
+透過 **Windows WASAPI Loopback** 直接擷取系統輸出音訊（不需安裝瀏覽器外掛或虛擬音效卡），並支援 **Google Gemini Live API**、**OpenAI (GPT)** 與 **Anthropic (Claude)**，同時提供 **繁體中文 / English / Español** 三語介面即時切換。
 
 ### 功能特色
 
@@ -95,8 +96,8 @@ See [CHANGELOG.md](./CHANGELOG.md) for full details.
     - **省錢分段模式**：支援 `gemini-3.5-flash-lite`、`gemini-3.5-flash`，停頓或滿 10 秒切段並單次 `generateContent` 回傳 JSON 純文字（附前兩段上下文），無語音輸出費、無複利重複計費
   - **OpenAI (GPT)**（`OPENAI_API_KEY`）：採用 `gpt-4o-mini-transcribe` 語音轉文字 ＋ GPT 即時串流翻譯（支援 `gpt-4o-mini`、`gpt-4.1-mini`、`gpt-4o`、`gpt-4.1`）
   - **Anthropic (Claude)**（`ANTHROPIC_API_KEY`）：內建免費語音辨識（若同時設定 `OPENAI_API_KEY` 則自動改用 OpenAI Whisper）＋ Claude 即時串流翻譯（支援 `claude-3-5-haiku-latest`、`claude-sonnet-4-20250514`、`claude-3-7-sonnet-latest`）
-- **即時 Token 計數器與用量總覽 Dashboard**：主視窗 **▶ 開始** 旁即時顯示本次對話 `In / Out / 總計 / 請求次數`，**⚙ 設定** 內建 **📊 用量總覽** 分頁持久記錄各模型累計用量。
-- **賽博龐克預設主題 ＋ 深淺色切換 ＋ 中英雙語介面**：預設啟用 **⚡ 賽博龐克 (Neon Noir)** HUD 主題，並完整保留原生 **🌙 深色 / ☀️ 淺色** 主題與 **繁體中文 / English** 介面，於 **⚙ 設定** 即時切換。
+- **即時 Token 計數器與多幣別用量總覽 Dashboard**：主視窗 **▶ 開始** 旁即時顯示本次對話 `In / Out / 總計 / 請求次數`，**⚙ 設定** 內建 **📊 用量總覽** 分頁持久記錄各模型累計用量，支援 **TWD（`NT$`）/ USD（`$`）/ EUR（`€`）** 預估費用即時切換與三幣別 Tooltip 對照。
+- **賽博龐克預設主題 ＋ 深淺色切換 ＋ 中英西三語介面**：預設啟用 **⚡ 賽博龐克 (Neon Noir)** HUD 主題，並完整保留原生 **🌙 深色 / ☀️ 淺色** 主題與 **繁體中文 / English / Español** 介面，於 **⚙ 設定** 即時切換。
 - **系統整體＋指定程式擷取（Process Loopback ＋ 自適應 VAD）**：支援擷取系統整體輸出，或直接指定單一程式／瀏覽器（如 `brave.exe`、`chrome.exe`、`Zoom.exe`、`ms-teams.exe`），**即使 Windows 主喇叭靜音（🔇）依然可以擷取翻譯**；並內建 **自適應 VAD**（動態噪音底門檻＋300ms 字頭預錄＋450ms hangover），靜音與底噪完全不送出。
 - **同字級高對比懸浮字幕視窗**：置頂半透明視窗、可自由拖曳與調整大小，附縮小（`—`）與放大／還原（`□`）按鈕；原文與譯文字體大小一致並依深淺主題自動切換高對比雙色。
 - **逐字稿自動備份與匯出**：每句完成（含 12 秒／20 秒連續語音自動分段）即時寫入 `transcripts/transcript_YYYYMMDD_HHMMSS.md`，並可匯出為 **Markdown (`.md`)**、**純文字 (`.txt`)** 或 **SRT 字幕檔 (`.srt`)**。
@@ -129,7 +130,7 @@ python -m venv .venv
 #### 3. 設定 API Key 並開始使用
 
 1. 點擊視窗右上角 **⚙ 設定**。
-2. 選擇 **介面語言**（`繁體中文` 或 `English`）。
+2. 選擇 **介面語言**（`繁體中文`、`English` 或 `Español`）。
 3. 選擇 **AI 供應商**（`Google Gemini`、`OpenAI (GPT)` 或 `Anthropic (Claude)`）與對應 **模型**。
 4. 貼上你的 API Key 並按下 **Save**（會儲存於本機 `.env`，不會被上傳至 Git）。
 5. 點擊 **▶ 開始** 即可開始擷取系統音訊並顯示即時雙語字幕。
@@ -146,6 +147,7 @@ python -m venv .venv
 
 完整技術細節請見 [CHANGELOG.md](./CHANGELOG.md)。
 
+- **v1.5.0** *（2026-12-15）* — 介面語言新增 **西班牙文（`Español`）** 完整在地化支援；**📊 用量總覽 Dashboard** 的 API 預估費用新增 **USD（`$`）** 與 **EUR（`€`）** 換算與即時幣別切換選單（`TWD` / `USD` / `EUR`，自動保存於 `.env` `COST_CURRENCY`），滑鼠移至費用卡片或表格欄位可一次檢視三種幣別對照。
 - **v1.4.0** *（2026-12-14）* — 新增 **⚡ 賽博龐克 (Neon Noir)** 並設為預設主題（黑曜石玻璃 HUD、電光青／賽博洋紅雙色邊框與 HUD 轉角括號、微掃描線、螢光黃 Token 計數標籤與預估費用卡片、同字級高對比 `[原文]`／`[譯文]` 側邊導軌），同時完整保留原生 **🌙 深色** 與 **☀️ 淺色** 面板可於設定自由切換。
 - **v1.3.1** *（2026-12-14）* — 修正 Gemini Live 模式 token 重複計數與請求數灌水問題（改採 session 累計差值 delta 計算，每個 Live session 記 1 次請求）；Usage Dashboard 新增 **預估費用（NT$）** 總計卡片與各模型欄位。
 - **v1.3.0** *（2026-12-14）* — **▶ 開始** 按鈕旁新增即時對話 Token 計數器（`In / Out / 總計 / 請求次數`）；**⚙ 設定** 新增 **📊 用量總覽 Dashboard** 持久記錄各模型累計用量；新增 **深色／淺色** 主題切換；原文與譯文統一為相同字體大小並套用雙主題高對比配色。
