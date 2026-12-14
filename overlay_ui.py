@@ -48,7 +48,7 @@ from translators import (
     PROVIDER_OPTIONS,
     create_translator,
 )
-from usage_tracker import UsageTracker, format_token_count
+from usage_tracker import UsageTracker, format_token_count, format_twd
 
 
 BASE_DIR = (
@@ -383,7 +383,7 @@ class SettingsDialog(QDialog):
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
         self._stat_labels: dict[str, tuple[QLabel, QLabel]] = {}
-        for key in ("in", "out", "total", "reqs"):
+        for key in ("in", "out", "total", "reqs", "cost"):
             card = QFrame()
             card.setObjectName("statCard")
             card_layout = QVBoxLayout(card)
@@ -392,14 +392,14 @@ class SettingsDialog(QDialog):
             lbl_title = QLabel()
             lbl_title.setStyleSheet("font-size: 11px; opacity: 0.8;")
             lbl_val = QLabel("0")
-            lbl_val.setStyleSheet("font-size: 16px; font-weight: 700;")
+            lbl_val.setStyleSheet("font-size: 15px; font-weight: 700;")
             card_layout.addWidget(lbl_title)
             card_layout.addWidget(lbl_val)
             cards_row.addWidget(card)
             self._stat_labels[key] = (lbl_title, lbl_val)
         usage_layout.addLayout(cards_row)
 
-        self.usage_table = QTableWidget(0, 7)
+        self.usage_table = QTableWidget(0, 8)
         self.usage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.usage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.usage_table.verticalHeader().setVisible(False)
@@ -540,6 +540,7 @@ class SettingsDialog(QDialog):
         self._stat_labels["out"][0].setText(tr(lang, "dash_total_out"))
         self._stat_labels["total"][0].setText(tr(lang, "dash_total_tokens"))
         self._stat_labels["reqs"][0].setText(tr(lang, "dash_total_reqs"))
+        self._stat_labels["cost"][0].setText(tr(lang, "dash_total_cost"))
         self.usage_table.setHorizontalHeaderLabels(
             [
                 tr(lang, "dash_col_provider"),
@@ -548,6 +549,7 @@ class SettingsDialog(QDialog):
                 tr(lang, "dash_col_out"),
                 tr(lang, "dash_col_total"),
                 tr(lang, "dash_col_reqs"),
+                tr(lang, "dash_col_cost"),
                 tr(lang, "dash_col_last"),
             ]
         )
@@ -558,7 +560,13 @@ class SettingsDialog(QDialog):
     def _populate_usage_dashboard(self) -> None:
         if self._usage_tracker is None:
             rows = []
-            totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "requests": 0}
+            totals = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "requests": 0,
+                "est_cost_twd": 0.0,
+            }
         else:
             self._usage_tracker.load()
             rows = self._usage_tracker.get_all()
@@ -568,6 +576,7 @@ class SettingsDialog(QDialog):
         self._stat_labels["out"][1].setText(f"{totals['output_tokens']:,}")
         self._stat_labels["total"][1].setText(f"{totals['total_tokens']:,}")
         self._stat_labels["reqs"][1].setText(f"{totals['requests']:,}")
+        self._stat_labels["cost"][1].setText(format_twd(totals["est_cost_twd"]))
 
         self.usage_table.setRowCount(len(rows))
         self.dash_empty_label.setVisible(len(rows) == 0)
@@ -581,11 +590,12 @@ class SettingsDialog(QDialog):
                 f"{row['output_tokens']:,}",
                 f"{row['total_tokens']:,}",
                 f"{row['requests']:,}",
+                format_twd(row["est_cost_twd"]),
                 row["last_used"],
             ]
             for c_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
-                if c_idx in (2, 3, 4, 5):
+                if c_idx in (2, 3, 4, 5, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.usage_table.setItem(r_idx, c_idx, item)
 

@@ -208,6 +208,8 @@ class GeminiLiveTranslator:
                     dev_name = self._capturer.active_device_name or "系統音訊"
                     self._emit_status(f"翻譯中 ({dev_name})")
                     reconnect_delay = 1.0
+                    if self.on_usage:
+                        self.on_usage(0, 0, 1)
 
                     sender_task = asyncio.create_task(self._send_audio(session))
                     receiver_task = asyncio.create_task(self._receive_events(session))
@@ -253,6 +255,9 @@ class GeminiLiveTranslator:
         return text
 
     async def _receive_events(self, session) -> None:
+        # Gemini Live API usage_metadata reports cumulative session totals; track deltas per session.
+        prev_in = 0
+        prev_out = 0
         while not self._stop_event.is_set():
             async for response in session.receive():
                 if self._stop_event.is_set():
@@ -260,18 +265,24 @@ class GeminiLiveTranslator:
 
                 usage = getattr(response, "usage_metadata", None)
                 if usage and self.on_usage:
-                    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
-                    out_tok = int(
+                    cur_in = int(getattr(usage, "prompt_token_count", 0) or 0)
+                    cur_out = int(
                         getattr(usage, "response_token_count", 0)
                         or getattr(usage, "candidates_token_count", 0)
                         or 0
                     )
-                    if out_tok == 0:
+                    if cur_out == 0:
                         total_tok = int(getattr(usage, "total_token_count", 0) or 0)
-                        if total_tok > in_tok:
-                            out_tok = total_tok - in_tok
-                    if in_tok > 0 or out_tok > 0:
-                        self.on_usage(in_tok, out_tok, 1)
+                        if total_tok > cur_in:
+                            cur_out = total_tok - cur_in
+
+                    delta_in = (cur_in - prev_in) if cur_in >= prev_in else cur_in
+                    delta_out = (cur_out - prev_out) if cur_out >= prev_out else cur_out
+                    prev_in = cur_in
+                    prev_out = cur_out
+
+                    if delta_in > 0 or delta_out > 0:
+                        self.on_usage(delta_in, delta_out, 0)
 
                 content = getattr(response, "server_content", None)
                 if not content:

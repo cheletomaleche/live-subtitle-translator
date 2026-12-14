@@ -8,6 +8,49 @@ from datetime import datetime
 from pathlib import Path
 
 
+USD_TO_TWD = 32.5
+
+# Estimated pricing in USD per 1M tokens: (input_usd_per_1m, output_usd_per_1m)
+# Live models use native audio input/output rates; batch Flash models use audio input + text output rates.
+MODEL_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
+    # Gemini Live (native audio)
+    "gemini-4-live": (3.00, 12.00),
+    "gemini-4-live-translate": (3.00, 12.00),
+    "gemini-3.8-live": (3.00, 12.00),
+    "gemini-3.5-live-translate-preview": (3.00, 12.00),
+    "gemini-3.1-flash-live-preview": (1.50, 6.00),
+    "gemini-2.5-flash-native-audio-latest": (1.00, 4.00),
+    # Gemini Budget Batch (audio input + text JSON output)
+    "gemini-3.5-flash-lite": (0.50, 0.40),
+    "gemini-3.5-flash": (1.00, 2.50),
+    # OpenAI GPT (text translation tokens)
+    "gpt-4o-mini": (0.15, 0.60),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4o": (2.50, 10.00),
+    "gpt-4.1": (2.00, 8.00),
+    # Anthropic Claude
+    "claude-3-5-haiku-latest": (0.80, 4.00),
+    "claude-sonnet-4-20250514": (3.00, 15.00),
+    "claude-3-7-sonnet-latest": (3.00, 15.00),
+}
+
+
+def estimate_cost_twd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Estimate API cost in TWD based on per-1M token pricing."""
+    in_rate, out_rate = MODEL_PRICING_USD_PER_1M.get(model, (1.00, 3.00))
+    usd = (max(0, input_tokens) / 1_000_000.0) * in_rate + (max(0, output_tokens) / 1_000_000.0) * out_rate
+    return usd * USD_TO_TWD
+
+
+def format_twd(amount: float) -> str:
+    """Format estimated TWD cost cleanly."""
+    if amount <= 0:
+        return "NT$0.00"
+    if amount < 0.01:
+        return f"NT${amount:.4f}"
+    return f"NT${amount:.2f}"
+
+
 def format_token_count(count: int) -> str:
     """Format token count compactly (e.g., 850, 1.2K, 1.25M)."""
     n = max(0, int(count))
@@ -94,14 +137,17 @@ class UsageTracker:
             for entry in self._models.values():
                 in_tok = int(entry.get("input_tokens", 0))
                 out_tok = int(entry.get("output_tokens", 0))
+                model_id = str(entry.get("model", ""))
+                cost_twd = estimate_cost_twd(model_id, in_tok, out_tok)
                 rows.append(
                     {
                         "provider": str(entry.get("provider", "")),
-                        "model": str(entry.get("model", "")),
+                        "model": model_id,
                         "input_tokens": in_tok,
                         "output_tokens": out_tok,
                         "total_tokens": in_tok + out_tok,
                         "requests": int(entry.get("requests", 0)),
+                        "est_cost_twd": cost_twd,
                         "last_used": str(entry.get("last_used", "")),
                     }
                 )
@@ -113,11 +159,13 @@ class UsageTracker:
         in_sum = sum(r["input_tokens"] for r in rows)
         out_sum = sum(r["output_tokens"] for r in rows)
         req_sum = sum(r["requests"] for r in rows)
+        cost_sum = sum(r["est_cost_twd"] for r in rows)
         return {
             "input_tokens": in_sum,
             "output_tokens": out_sum,
             "total_tokens": in_sum + out_sum,
             "requests": req_sum,
+            "est_cost_twd": cost_sum,
         }
 
     def reset(self) -> None:

@@ -2,6 +2,13 @@
 
 All notable changes to **Live Meeting Subtitle Translator** are documented in this file.
 
+## [v1.3.1] - 2026-12-14
+### Fixed
+- **修正 Gemini Live 模式 Token 重複計數**：改為追蹤每個 WebSocket session 的累計差值（delta），並在連線建立時記 `1` 次請求，避免計數器與請求數灌水。
+
+### Added
+- **Usage Dashboard 新增預估費用（NT$）**：`usage_tracker.py` 內建各模型每百萬 tokens 單價換算表，Dashboard 頂部新增「預估總費用」卡片，表格新增「預估費用 NT$」欄位。
+
 ## [v1.3.0] - 2026-12-14
 ### Added
 - **即時 Token 計數器**：主視窗 `▶ 開始` 按鈕旁新增即時對話用量標籤（顯示 `In / Out / Total Tokens` 與請求次數，hover 顯示完整千分位明細）。

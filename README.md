@@ -69,6 +69,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
+- **v1.3.1** *(2026-12-14)* — Fixed Gemini Live API token double-counting by tracking per-session cumulative deltas (and counting 1 request per Live session); added **Est. Cost (NT$)** summary card and column in the Usage Dashboard.
 - **v1.3.0** *(2026-12-14)* — Live session token counter (`In / Out / Total / Requests`) next to **▶ Start**, persistent per-model **📊 Usage Dashboard** tab in Settings, **Dark / Light** theme switcher, and equal font size with high-contrast colors for both Original and Translated subtitles.
 - **v1.2.0** *(2026-12-14)* — Added **Gemini Budget Mode** (`gemini-3.5-flash-lite`, `gemini-3.5-flash`) using segmented `generateContent` JSON text translation with 2-segment context; shared **Adaptive VAD Gate** (dynamic noise-floor tracking + 300ms pre-roll + 450ms hangover) for both System and Process Loopback; gentle Live API context compression (`trigger=5000`, `target=1800`).
 - **v1.1.1** *(2026-12-11)* — Set `gemini-4-live` as default model; added VAD to `live-translate` models; added 12s/20s UI auto-segmentation timer so long continuous speech splits into readable paragraphs automatically.
@@ -144,6 +145,7 @@ python -m venv .venv
 
 完整技術細節請見 [CHANGELOG.md](./CHANGELOG.md)。
 
+- **v1.3.1** *（2026-12-14）* — 修正 Gemini Live 模式 token 重複計數與請求數灌水問題（改採 session 累計差值 delta 計算，每個 Live session 記 1 次請求）；Usage Dashboard 新增 **預估費用（NT$）** 總計卡片與各模型欄位。
 - **v1.3.0** *（2026-12-14）* — **▶ 開始** 按鈕旁新增即時對話 Token 計數器（`In / Out / 總計 / 請求次數`）；**⚙ 設定** 新增 **📊 用量總覽 Dashboard** 持久記錄各模型累計用量；新增 **深色／淺色** 主題切換；原文與譯文統一為相同字體大小並套用雙主題高對比配色。
 - **v1.2.0** *（2026-12-14）* — 新增 **Gemini 省錢模式**（`gemini-3.5-flash-lite`、`gemini-3.5-flash` 分段 `generateContent` 純文字 JSON 翻譯＋前兩段上下文）；系統與指定程式擷取全面升級共用 **自適應 VAD**（動態噪音底 4 倍門檻 0.0035–0.02 ＋ 300ms 字頭預錄 ＋ 450ms hangover）；Live 模式加入溫和上下文壓縮（`trigger=5000`、`target=1800`）。
 - **v1.1.1** *（2026-12-11）* — 預設模型改為最順暢的 `gemini-4-live`；為 `live-translate` 補上伺服器端 VAD；新增 UI 層 **12 秒（遇標點）／20 秒（無條件）** 自動強制分段與存檔，長篇連續演講更易閱讀。
