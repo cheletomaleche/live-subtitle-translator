@@ -7,6 +7,7 @@ import math
 import queue
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -20,6 +21,91 @@ import pyaudiowpatch as pyaudio
 
 TARGET_SAMPLE_RATE = 16000
 CHUNK_DURATION_MS = 60  # 60ms chunks for lower latency
+
+
+class AdaptiveVadGate:
+    """Adaptive voice activity gate with noise-floor tracking, pre-roll buffer, and hangover.
+
+    Threshold dynamically follows `clamp(noise_floor * noise_multiplier, min_threshold, max_threshold)`.
+    Silence and steady background noise are suppressed completely (0 bytes emitted).
+    """
+
+    def __init__(
+        self,
+        min_threshold: float = 0.0035,
+        max_threshold: float = 0.02,
+        noise_multiplier: float = 4.0,
+        pre_roll_sec: float = 0.30,
+        hangover_sec: float = 0.45,
+        max_utterance_sec: float = 12.0,
+        chunk_duration_sec: float = CHUNK_DURATION_MS / 1000.0,
+    ) -> None:
+        self.min_threshold = min_threshold
+        self.max_threshold = max(min_threshold, max_threshold)
+        self.noise_multiplier = noise_multiplier
+        self.hangover_sec = hangover_sec
+        self.max_utterance_sec = max_utterance_sec
+
+        pre_roll_chunks = max(1, int(round(pre_roll_sec / max(0.01, chunk_duration_sec))))
+        self._pre_roll: deque[bytes] = deque(maxlen=pre_roll_chunks)
+        self._noise_floor: float = min_threshold / max(1.0, noise_multiplier)
+        self.speaking: bool = False
+        self._utterance_start: float = 0.0
+        self._last_voice_time: float = 0.0
+
+    @property
+    def noise_floor(self) -> float:
+        return self._noise_floor
+
+    @property
+    def threshold(self) -> float:
+        return max(self.min_threshold, min(self.max_threshold, self._noise_floor * self.noise_multiplier))
+
+    def process(self, pcm16: bytes, rms: float, now: float | None = None) -> list[bytes | None]:
+        """Process one 16kHz mono PCM chunk and return items to enqueue (`bytes` or `None` for turn-end)."""
+        ts = time.monotonic() if now is None else now
+        thresh = self.threshold
+        out: list[bytes | None] = []
+
+        if rms >= thresh:
+            if not self.speaking:
+                self.speaking = True
+                self._utterance_start = ts
+                if self._pre_roll:
+                    out.extend(self._pre_roll)
+                    self._pre_roll.clear()
+            self._last_voice_time = ts
+            out.append(pcm16)
+
+            # Periodic flush during continuous speech/audio
+            if ts - self._utterance_start >= self.max_utterance_sec:
+                self.speaking = False
+                out.append(None)
+        else:
+            if self.speaking:
+                if ts - self._last_voice_time <= self.hangover_sec:
+                    out.append(pcm16)
+                else:
+                    self.speaking = False
+                    out.append(None)
+                    self._pre_roll.append(pcm16)
+            else:
+                # Adapt noise floor smoothly during non-speech
+                alpha = 0.15 if rms < self._noise_floor else 0.05
+                self._noise_floor = (1.0 - alpha) * self._noise_floor + alpha * rms
+                self._pre_roll.append(pcm16)
+
+        return out
+
+    def check_timeout(self, now: float | None = None) -> list[bytes | None]:
+        """Watchdog check: emit turn-end if hangover elapsed while no new audio frames arrived."""
+        if not self.speaking:
+            return []
+        ts = time.monotonic() if now is None else now
+        if ts - self._last_voice_time > self.hangover_sec:
+            self.speaking = False
+            return [None]
+        return []
 
 
 @dataclass
@@ -138,15 +224,17 @@ class WasapiLoopbackCapturer:
     def __init__(
         self,
         device_index: int | None = None,
-        silence_threshold: float = 0.0015,
+        silence_threshold: float = 0.0035,
         silence_hangover_sec: float = 0.45,
         max_utterance_sec: float = 12.0,
+        pre_roll_sec: float = 0.30,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.device_index = device_index
         self.silence_threshold = silence_threshold
         self.silence_hangover_sec = silence_hangover_sec
         self.max_utterance_sec = max_utterance_sec
+        self.pre_roll_sec = pre_roll_sec
         self.on_error = on_error
 
         self.audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=150)
@@ -196,12 +284,15 @@ class WasapiLoopbackCapturer:
         p = pyaudio.PyAudio()
         stream = None
         lock = threading.Lock()
-        state = {
-            "speaking": False,
-            "utterance_start": 0.0,
-            "last_voice_time": 0.0,
-            "ratecv_state": None,
-        }
+        vad = AdaptiveVadGate(
+            min_threshold=self.silence_threshold,
+            max_threshold=0.02,
+            noise_multiplier=4.0,
+            pre_roll_sec=self.pre_roll_sec,
+            hangover_sec=self.silence_hangover_sec,
+            max_utterance_sec=self.max_utterance_sec,
+        )
+        state = {"ratecv_state": None}
 
         try:
             dev = self._resolve_device(p)
@@ -224,24 +315,8 @@ class WasapiLoopbackCapturer:
                     if not pcm16:
                         return (None, pyaudio.paContinue)
 
-                    now = time.monotonic()
-                    if rms >= self.silence_threshold:
-                        if not state["speaking"]:
-                            state["speaking"] = True
-                            state["utterance_start"] = now
-                        state["last_voice_time"] = now
-                        self._put_item(pcm16)
-
-                        # Flush periodically during continuous audio (e.g. YouTube with BGM)
-                        if now - state["utterance_start"] >= self.max_utterance_sec:
-                            state["speaking"] = False
-                            self._put_item(None)
-                    elif state["speaking"]:
-                        if now - state["last_voice_time"] <= self.silence_hangover_sec:
-                            self._put_item(pcm16)
-                        else:
-                            state["speaking"] = False
-                            self._put_item(None)
+                    for item in vad.process(pcm16, rms):
+                        self._put_item(item)
 
                 return (None, pyaudio.paContinue)
 
@@ -260,11 +335,8 @@ class WasapiLoopbackCapturer:
             while not self._stop_event.is_set():
                 time.sleep(0.08)
                 with lock:
-                    if state["speaking"]:
-                        now = time.monotonic()
-                        if now - state["last_voice_time"] > self.silence_hangover_sec:
-                            state["speaking"] = False
-                            self._put_item(None)
+                    for item in vad.check_timeout():
+                        self._put_item(item)
 
         except Exception as exc:
             if self.on_error:

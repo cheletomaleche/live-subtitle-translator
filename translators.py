@@ -7,16 +7,20 @@ import json
 import queue
 import threading
 import wave
+from collections import deque
 from typing import Callable
 
 import httpx
 import speech_recognition as sr
 import zhconv
+from google import genai
+from google.genai import types
 
 from audio_capture import TARGET_SAMPLE_RATE, WasapiLoopbackCapturer
 from process_loopback import ProcessLoopbackCapturer
 from gemini_translator import (
     DEFAULT_MODEL as GEMINI_DEFAULT_MODEL,
+    GEMINI_BATCH_MODELS,
     MODEL_OPTIONS as GEMINI_MODEL_OPTIONS,
     GeminiLiveTranslator,
     build_system_instruction,
@@ -217,6 +221,159 @@ class _BufferedUtteranceTranslator:
         self._emit_status("Stopped")
 
 
+class GeminiBatchTranslator(_BufferedUtteranceTranslator):
+    """Budget segmented Gemini translator using single generateContent calls returning JSON text.
+
+    Cuts on pause or every 10s, carries up to 2 previous text segments for context,
+    and avoids Live API audio output tokens and compounding session re-billing.
+    """
+
+    provider_label = "Gemini (Budget)"
+    max_segment_sec = 10.0
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._recent_context: deque[tuple[str, str]] = deque(maxlen=2)
+
+    def _build_batch_system_instruction(self) -> str:
+        glossary_block = ""
+        if self.glossary.strip():
+            glossary_block = (
+                "\nDomain glossary / preferred terms (preserve or translate accordingly):\n"
+                f"{self.glossary.strip()}\n"
+            )
+        return (
+            "You are a real-time meeting subtitle transcriber and translator.\n"
+            f"For the provided audio segment, transcribe the spoken words accurately into \"original\" "
+            f"and translate them naturally and concisely into {self.target_language} in \"translated\".\n"
+            "Rules:\n"
+            "1. Return ONLY a JSON object with exactly two string keys: "
+            "{\"original\": \"...\", \"translated\": \"...\"}.\n"
+            "2. If the target language is Traditional Chinese (繁體中文 / zh-TW), \"translated\" MUST "
+            "STRICTLY use Traditional Chinese characters (台灣正體漢字) ONLY. NEVER output Simplified Chinese.\n"
+            "3. If the speaker is already speaking the target language, put the clean transcription in both fields.\n"
+            "4. Use any provided previous segments ONLY as context for names, pronouns, and terminology; "
+            "NEVER repeat previous segments in the output.\n"
+            "5. If the audio contains only silence, background noise, or music with no intelligible speech, "
+            "return {\"original\": \"\", \"translated\": \"\"}.\n"
+            f"{glossary_block}"
+        )
+
+    def _build_user_prompt(self) -> str:
+        if not self._recent_context:
+            return "Transcribe and translate this audio segment into JSON."
+        ctx_lines = ["Previous segments (context only, do NOT repeat):"]
+        for idx, (orig, trans) in enumerate(self._recent_context, start=1):
+            ctx_lines.append(f"{idx}. Original: {orig} | Translated: {trans}")
+        ctx_lines.append("Now transcribe and translate ONLY the new audio segment into JSON.")
+        return "\n".join(ctx_lines)
+
+    @staticmethod
+    def _parse_json_response(raw_text: str) -> tuple[str, str]:
+        text = (raw_text or "").strip()
+        if not text:
+            return "", ""
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            text = "\n".join(lines).strip()
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                orig = str(data.get("original") or "").strip()
+                trans = str(data.get("translated") or "").strip()
+                return orig, trans
+        except json.JSONDecodeError:
+            pass
+        return "", text
+
+    def _run(self) -> None:
+        if self.target_pid is not None:
+            self._capturer = ProcessLoopbackCapturer(
+                target_pid=self.target_pid,
+                target_app_name=self.target_app_name,
+                max_utterance_sec=self.max_segment_sec,
+                on_error=self._emit_error,
+            )
+        else:
+            self._capturer = WasapiLoopbackCapturer(
+                device_index=self.device_index,
+                max_utterance_sec=self.max_segment_sec,
+                on_error=self._emit_error,
+            )
+        self._capturer.start()
+
+        for _ in range(10):
+            if self._capturer.active_device_name or self._stop_event.is_set():
+                break
+            self._stop_event.wait(0.05)
+
+        dev_name = self._capturer.active_device_name or "System Audio"
+        self._emit_status(f"{self.provider_label} / {self.model} ({dev_name})")
+
+        client = genai.Client(api_key=self.api_key)
+        sys_instruction = self._build_batch_system_instruction()
+        min_bytes = int(TARGET_SAMPLE_RATE * 2 * 0.4)
+        max_bytes = int(TARGET_SAMPLE_RATE * 2 * self.max_segment_sec)
+        pcm_buf = bytearray()
+
+        while not self._stop_event.is_set():
+            try:
+                chunk = self._capturer.audio_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            if chunk is not None:
+                pcm_buf.extend(chunk)
+                if len(pcm_buf) < max_bytes:
+                    continue
+
+            if len(pcm_buf) < min_bytes:
+                pcm_buf.clear()
+                continue
+
+            utterance = bytes(pcm_buf)
+            pcm_buf.clear()
+
+            try:
+                wav_bytes = _pcm16_to_wav_bytes(utterance)
+                response = client.models.generate_content(
+                    model=self.model or "gemini-3.5-flash-lite",
+                    contents=[
+                        types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                        self._build_user_prompt(),
+                    ],
+                    config=types.GenerateContentConfig(
+                        system_instruction=sys_instruction,
+                        response_mime_type="application/json",
+                        temperature=0.1,
+                    ),
+                )
+                if self._stop_event.is_set():
+                    break
+                orig, trans = self._parse_json_response(response.text or "")
+                trans = self._normalize_output(trans)
+                if not orig and not trans:
+                    continue
+
+                self._recent_context.append((orig, trans))
+                if orig and self.on_original:
+                    self.on_original(orig)
+                if trans and self.on_translated:
+                    self.on_translated(trans)
+                if self.on_turn_complete:
+                    self.on_turn_complete()
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    self._emit_error(f"{self.provider_label} error: {exc}")
+
+        self._capturer.stop()
+        self._emit_status("Stopped")
+
+
 class OpenAITranslator(_BufferedUtteranceTranslator):
     """OpenAI Whisper/gpt-4o-mini-transcribe STT + GPT streaming translation."""
 
@@ -346,6 +503,7 @@ def create_translator(
     on_error: Callable[[str], None] | None = None,
 ):
     """Factory that creates the matching translator backend for Gemini, OpenAI, or Claude."""
+    selected_model = model or DEFAULT_MODEL_BY_PROVIDER.get(provider, GEMINI_DEFAULT_MODEL)
     common_kwargs = dict(
         api_key=api_key,
         target_language=target_language,
@@ -354,7 +512,7 @@ def create_translator(
         device_index=device_index,
         target_pid=target_pid,
         target_app_name=target_app_name,
-        model=model or DEFAULT_MODEL_BY_PROVIDER.get(provider, GEMINI_DEFAULT_MODEL),
+        model=selected_model,
         on_original=on_original,
         on_translated=on_translated,
         on_turn_complete=on_turn_complete,
@@ -365,4 +523,6 @@ def create_translator(
         return OpenAITranslator(**common_kwargs)
     if provider == "anthropic":
         return ClaudeTranslator(openai_api_key_fallback=openai_api_key_fallback, **common_kwargs)
+    if selected_model in GEMINI_BATCH_MODELS:
+        return GeminiBatchTranslator(**common_kwargs)
     return GeminiLiveTranslator(**common_kwargs)

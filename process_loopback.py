@@ -23,7 +23,7 @@ try:
 except ImportError:
     audioop = None
 
-from audio_capture import TARGET_SAMPLE_RATE
+from audio_capture import AdaptiveVadGate, TARGET_SAMPLE_RATE
 
 
 ole32 = ctypes.windll.ole32
@@ -368,9 +368,10 @@ class ProcessLoopbackCapturer:
         self,
         target_pid: int,
         target_app_name: str = "",
-        silence_threshold: float = 0.0015,
+        silence_threshold: float = 0.0035,
         silence_hangover_sec: float = 0.45,
         max_utterance_sec: float = 12.0,
+        pre_roll_sec: float = 0.30,
         on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.target_pid = target_pid
@@ -378,6 +379,7 @@ class ProcessLoopbackCapturer:
         self.silence_threshold = silence_threshold
         self.silence_hangover_sec = silence_hangover_sec
         self.max_utterance_sec = max_utterance_sec
+        self.pre_roll_sec = pre_roll_sec
         self.on_error = on_error
 
         self.audio_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=150)
@@ -572,15 +574,19 @@ class ProcessLoopbackCapturer:
                 raise RuntimeError(f"IAudioClient::Start failed (hr={hex(hr & 0xffffffff)})")
             started = True
 
-            speaking = False
-            utterance_start = 0.0
-            last_voice_time = 0.0
+            vad = AdaptiveVadGate(
+                min_threshold=self.silence_threshold,
+                max_threshold=0.02,
+                noise_multiplier=4.0,
+                pre_roll_sec=self.pre_roll_sec,
+                hangover_sec=self.silence_hangover_sec,
+                max_utterance_sec=self.max_utterance_sec,
+            )
             pcm_accum = bytearray()
             chunk_bytes = int(TARGET_SAMPLE_RATE * 2 * 0.06)  # ~60ms chunks (1920 bytes)
 
             while not self._stop_event.is_set():
                 wait_res = kernel32.WaitForSingleObject(h_evt, 80)
-                now = time.monotonic()
 
                 if wait_res == WAIT_OBJECT_0:
                     while not self._stop_event.is_set():
@@ -620,29 +626,12 @@ class ProcessLoopbackCapturer:
                         pcm16 = bytes(pcm_accum[:chunk_bytes])
                         del pcm_accum[:chunk_bytes]
                         rms = _calc_rms_int16(pcm16)
-                        now = time.monotonic()
-
-                        if rms >= self.silence_threshold:
-                            if not speaking:
-                                speaking = True
-                                utterance_start = now
-                            last_voice_time = now
-                            self._put_item(pcm16)
-
-                            if now - utterance_start >= self.max_utterance_sec:
-                                speaking = False
-                                self._put_item(None)
-                        elif speaking:
-                            if now - last_voice_time <= self.silence_hangover_sec:
-                                self._put_item(pcm16)
-                            else:
-                                speaking = False
-                                self._put_item(None)
+                        for item in vad.process(pcm16, rms):
+                            self._put_item(item)
 
                 # Watchdog check on timeout / silence
-                if speaking and (now - last_voice_time > self.silence_hangover_sec):
-                    speaking = False
-                    self._put_item(None)
+                for item in vad.check_timeout():
+                    self._put_item(item)
 
             if started:
                 stop_fn(audio_client)

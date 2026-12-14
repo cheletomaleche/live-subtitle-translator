@@ -17,9 +17,17 @@ from process_loopback import ProcessLoopbackCapturer
 
 DEFAULT_MODEL = "gemini-4-live"
 
+# Models that run in budget batch mode (segmented generateContent JSON, no Live audio output)
+GEMINI_BATCH_MODELS: set[str] = {
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+}
+
 # (model_id, display_label, api_version, is_live_translate)
 MODEL_OPTIONS: list[tuple[str, str, str, bool]] = [
     ("gemini-4-live", "gemini-4-live（預設・最順暢＋Glossary）", "v1beta", False),
+    ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite（省錢模式）", "v1beta", False),
+    ("gemini-3.5-flash", "gemini-3.5-flash（省錢模式）", "v1beta", False),
     ("gemini-4-live-translate", "gemini-4-live-translate（專用即時翻譯）", "v1alpha", True),
     ("gemini-3.8-live", "gemini-3.8-live（低延遲＋Glossary）", "v1beta", False),
     ("gemini-3.5-live-translate-preview", "gemini-3.5-live-translate-preview（專用即時翻譯）", "v1alpha", True),
@@ -170,6 +178,10 @@ class GeminiLiveTranslator:
                 input_audio_transcription=types.AudioTranscriptionConfig(),
                 output_audio_transcription=types.AudioTranscriptionConfig(),
                 realtime_input_config=vad_config,
+                context_window_compression=types.ContextWindowCompressionConfig(
+                    trigger_tokens=5000,
+                    sliding_window=types.SlidingWindow(target_tokens=1800),
+                ),
             )
         else:
             config = types.LiveConnectConfig(
@@ -181,7 +193,8 @@ class GeminiLiveTranslator:
                 output_audio_transcription=types.AudioTranscriptionConfig(),
                 realtime_input_config=vad_config,
                 context_window_compression=types.ContextWindowCompressionConfig(
-                    sliding_window=types.SlidingWindow()
+                    trigger_tokens=5000,
+                    sliding_window=types.SlidingWindow(target_tokens=1800),
                 ),
             )
 
