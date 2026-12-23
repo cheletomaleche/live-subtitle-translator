@@ -73,11 +73,37 @@ jobs:
           $f = Get-Item dist\LiveMeetingTranslator.exe
           Write-Output ("EXE Size: {0:N2} MB" -f ($f.Length / 1MB))
 
-      - name: Upload build artifact
+      - name: Build portable package ZIP
+        shell: pwsh
+        run: |
+          $env:PKG_TAG = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
+          @'
+          import os, zipfile
+          from pathlib import Path
+          tag = os.environ["PKG_TAG"]
+          root_name = f"live-subtitle-translator-{tag}"
+          zip_path = Path("dist") / f"live-subtitle-translator-{tag}-package.zip"
+          exclude_dirs = {".git", ".venv", "__pycache__", "transcripts", "sessions", "verify_out", "build", "dist", ".pytest_cache"}
+          exclude_files = {".env", "crash.log", "usage_stats.json"}
+          root = Path(".")
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(root.rglob("*")):
+                  rel = p.relative_to(root)
+                  if any(part in exclude_dirs for part in rel.parts) or p.is_dir():
+                      continue
+                  if p.name in exclude_files or p.suffix in {".pyc", ".spec"} or ".bak" in p.name:
+                      continue
+                  zf.write(p, f"{root_name}/{rel.as_posix()}")
+          print(f"ZIP Size: {zip_path.stat().st_size / 1048576:.2f} MB ({zip_path.name})")
+          '@ | python -
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: LiveMeetingTranslator-Windows
-          path: dist/LiveMeetingTranslator.exe
+          path: |
+            dist/LiveMeetingTranslator.exe
+            dist/live-subtitle-translator-*-package.zip
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -86,3 +112,4 @@ jobs:
           generate_release_notes: true
           files: |
             dist/LiveMeetingTranslator.exe
+            dist/live-subtitle-translator-*-package.zip
