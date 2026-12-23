@@ -2,6 +2,10 @@
 
 [English](#english) | [繁體中文](#繁體中文)
 
+| English UI | 繁體中文介面 |
+| :---: | :---: |
+| ![Live Translation (EN)](docs/screenshots/02_live_translation_en.png) | ![即時雙語字幕（繁體中文）](docs/screenshots/02_live_translation_zh.png) |
+
 ---
 
 ## English
@@ -9,6 +13,28 @@
 A system-level, cross-platform real-time bilingual subtitle overlay for **Zoom, Microsoft Teams, Google Meet, browsers, YouTube**, or any Windows audio source.
 
 It captures system output audio directly via **Windows WASAPI Loopback** (no browser extensions or virtual audio cables required) and supports **Google Gemini Live API**, **OpenAI (GPT)**, and **Anthropic (Claude)** with a switchable **English / Traditional Chinese** interface.
+
+### Screenshots
+
+#### 1. Main Setup — 5 Session Packages
+Choose recording, transcript, live translation, and AI meeting minutes at a glance before joining a call:
+
+![Main Setup (EN)](docs/screenshots/01_setup_en.png)
+
+#### 2. Live Bilingual Subtitle Overlay
+High-contrast real-time subtitles with automatic paragraph segmentation, Pause/Resume, live Token usage counter, and PID/RMS capture diagnostics:
+
+![Live Translation (EN)](docs/screenshots/02_live_translation_en.png)
+
+#### 3. Call Ended — Transcript & AI Meeting Minutes
+Side-by-side bilingual transcript and AI-generated meeting minutes (Key Points, Decisions, Action Items) with timestamped `.md` / `.txt` / `.srt` / `.wav` export and Discard option:
+
+![Call Ended & AI Meeting Minutes (EN)](docs/screenshots/03_results_minutes_en.png)
+
+#### 4. Settings (Live-Editable During Calls)
+Switch UI language, translation target, AI provider/model, mute-proof app audio source, font sizes/colors, theme, and domain glossary:
+
+![Settings (EN)](docs/screenshots/04_settings_en.png)
 
 ### Features
 
@@ -28,10 +54,12 @@ It captures system output audio directly via **Windows WASAPI Loopback** (no bro
 
 ### Quick Start
 
-#### Option A: Download Windows `.exe` (No Python Required)
+#### Option A: Download from GitHub Releases (Recommended)
 
-1. Go to the **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** page and download `LiveMeetingTranslator.exe`.
-2. Double-click `LiveMeetingTranslator.exe` to launch, then follow **Step 3** below to enter your API key.
+1. Go to the **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** page and download either:
+   - **`LiveMeetingTranslator.exe`** — standalone Windows executable (no Python required), or
+   - **`live-subtitle-translator-v1.5.5-package.zip`** — portable package with one-click `start_translator.bat`.
+2. Double-click `LiveMeetingTranslator.exe` (or unzip and double-click `start_translator.bat`), then follow **Step 3** below to enter your API key.
 
 #### Option B: Run from Python Source
 
@@ -88,6 +116,28 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 透過 **Windows WASAPI Loopback** 直接擷取系統輸出音訊（不需安裝瀏覽器外掛或虛擬音效卡），並支援 **Google Gemini Live API**、**OpenAI (GPT)** 與 **Anthropic (Claude)**，同時提供 **繁體中文 / English** 雙語介面即時切換。
 
+### 介面截圖預覽
+
+#### 1. 主畫面 — 五種通話套餐一目了然
+通話前直接選擇是否錄音、逐字稿、即時翻譯與 AI 會議紀要，以及資料是否外送：
+
+![主畫面套餐選擇（繁體中文）](docs/screenshots/01_setup_zh.png)
+
+#### 2. 即時雙語翻譯視窗
+高對比原文與譯文、自動分段、暫停／繼續鍵、即時 Token 用量條與音訊擷取診斷（PID＋電平表）：
+
+![即時雙語字幕（繁體中文）](docs/screenshots/02_live_translation_zh.png)
+
+#### 3. 通話結束 — 完整逐字稿與 AI 會議紀要
+左側雙語逐字稿、右側自動彙整會議重點／決議／待辦事項，支援自動附日期時間戳的 `.md`／`.txt`／`.srt`／`.wav` 匯出與「捨棄（刪除檔案）」：
+
+![通話結束與 AI 會議紀要（繁體中文）](docs/screenshots/03_results_minutes_zh.png)
+
+#### 4. 設定視窗（通話中可即時調整）
+支援中英介面切換、AI 供應商與模型、靜音可抓的指定程式音源、原文／譯文獨立字體大小與選色、主題與領域詞彙表：
+
+![設定視窗（繁體中文）](docs/screenshots/04_settings_zh.png)
+
 ### 功能特色
 
 - **支援多家 AI 供應商**：
@@ -106,10 +156,12 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 ### 快速開始
 
-#### 方式 A：直接下載 Windows `.exe`（免安裝 Python）
+#### 方式 A：直接從 GitHub Releases 下載（推薦）
 
-1. 前往右側 **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** 頁面下載 `LiveMeetingTranslator.exe`。
-2. 直接雙擊執行，接著依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
+1. 前往右側 **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** 頁面下載以下任一版本：
+   - **`LiveMeetingTranslator.exe`** — 免安裝 Windows 單一執行檔（不需安裝 Python），或
+   - **`live-subtitle-translator-v1.5.5-package.zip`** — 可攜安裝壓縮包（解壓後雙擊 `start_translator.bat` 一鍵啟動）。
+2. 啟動後依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
 
 #### 方式 B：從 Python 原始碼執行
 
