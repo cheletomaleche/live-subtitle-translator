@@ -16,6 +16,7 @@ def main() -> int:
     font.setFamilies(["Cambria", "Microsoft JhengHei", "Microsoft JhengHei UI"])
     app.setFont(font)
     window = SubtitleOverlayWindow()
+    install_crash_guard(on_error=window.sig_error.emit)
     window.show()
     return app.exec()
 

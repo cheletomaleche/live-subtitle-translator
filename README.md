@@ -58,7 +58,7 @@ Switch UI language, translation target, AI provider/model, mute-proof app audio 
 
 1. Go to the **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** page and download either:
    - **`LiveMeetingTranslator.exe`** — standalone Windows executable (no Python required), or
-   - **`live-subtitle-translator-v1.5.5-package.zip`** — portable package with one-click `start_translator.bat`.
+   - **`live-subtitle-translator-v1.5.6-package.zip`** — portable package with one-click `start_translator.bat`.
 2. Double-click `LiveMeetingTranslator.exe` (or unzip and double-click `start_translator.bat`), then follow **Step 3** below to enter your API key.
 
 #### Option B: Run from Python Source
@@ -89,6 +89,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 ### Revision Log
 
+- **v1.5.6 (2026-12-23)** — Warning alert dialogs for missing/invalid API keys and all anomalies: clicking **▶ Start** without an API key (or with an invalid key format) pops up a warning dialog with a direct **Open ⚙ Settings** button; Settings validates key format on Save; runtime API/audio errors, prolonged silence/mute alerts, AI meeting minutes fallback errors, export/autosave errors, and uncaught main/thread exceptions all display sanitized warning dialogs (with deduplication/cooldown and `AIza`/`sk-`/`AQ.` key masking).
 - **v1.5.5 (2026-12-23)** — Windows Process Loopback Depth ≥ 2 fix (`resolve_process_loopback_pid` + dynamic hot-retargeting + all-endpoint audio session detection) so WebView2 comms apps (Muse, WhatsApp, Teams) capture cleanly even when Windows is muted; Auto mode prioritizes actively playing apps across brands. Default model set to `gemini-3.5-live-translate-preview`; AI meeting minutes upgraded to `gemini-3.5-flash-lite` (no leaked raw error comments). Filtered audio source list to reasonable comms/browser/media apps. Full 3-page UX polish: Cambria (Latin) + Microsoft JhengHei (CJK) font stack, high-contrast buttons, 8-edge + corner resize on all pages with crisp arrow cursor over controls, Alt+Tab unlocked by default, ⚙ Settings in every header (live-editable with seamless stream reconnect), separate original/translated font sizes (default 12pt) & theme-harmonized customizable colors, continuous Live Translate streaming (fixes skipped translations) + automatic paragraph segmentation, real-time delta token usage bar, Pause/Resume button, Discard (delete files) button on Results, closing translation/results panels returns to main setup page (only closing main setup exits the app), every exported file (`.md`/`.txt`/`.srt`/minutes/audio `.wav` & session files) includes date and time (`YYYYMMDD_HHMMSS`), and `start_translator.bat` reuses installed Python / shared `.venv`.
 - **v1.5.4 (2026-12-22)** — Process Loopback silent-stream fix: native-format capture (48 kHz stereo float/PCM, converted to 16 kHz mono in-app) instead of 16 kHz mono + AUTOCONVERTPCM, which could activate yet deliver silence; apps with an active audio session are marked 🔊 and preferred in auto mode; mini window shows capture PID + live RMS meter + format.
 - **v1.5.3 (2026-12-22)** — Real-device exe names: supervisor's Windows test showed the Muse app runs as `Muse.Root.exe` and WhatsApp as `WhatsApp.Root.exe`, which auto capture did not recognise, so it fell back to post-volume system loopback and heard silence while muted. Auto per-app matching now covers `Muse.Root.exe` / `WhatsApp.Root.exe` and the `*.Root.exe` form of any known brand (unknown brands still match nothing), with Muse ranked before browsers; the Settings app list and tray enumeration recognise the same names.
@@ -160,7 +161,7 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 
 1. 前往右側 **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** 頁面下載以下任一版本：
    - **`LiveMeetingTranslator.exe`** — 免安裝 Windows 單一執行檔（不需安裝 Python），或
-   - **`live-subtitle-translator-v1.5.5-package.zip`** — 可攜安裝壓縮包（解壓後雙擊 `start_translator.bat` 一鍵啟動）。
+   - **`live-subtitle-translator-v1.5.6-package.zip`** — 可攜安裝壓縮包（解壓後雙擊 `start_translator.bat` 一鍵啟動）。
 2. 啟動後依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
 
 #### 方式 B：從 Python 原始碼執行
@@ -198,6 +199,7 @@ python -m venv .venv
 
 ### 版本紀錄（Revision Log）
 
+- **v1.5.6（2026-12-23）** — 新增未填寫 API Key 與全系統異常警告彈窗：未填 API Key（或格式異常）按下「▶ 開始」會立刻跳出警告視窗並附「前往 ⚙ 設定」按鈕；設定儲存時同步驗證金鑰格式；執行期 API／音訊異常、長時間無音訊、AI 會議紀要失敗降級、匯出／自動存檔錯誤及未捕捉例外，均會自動遮蔽金鑰並跳出防洗版警告提醒。
 - **v1.5.5（2026-12-23）** — 修復 Windows Process Loopback 第 2 層孫程序無聲問題（`resolve_process_loopback_pid` 下鑽解析＋動態熱切換＋跨全端點音訊 session 偵測），讓 Muse／WhatsApp／Teams 等 WebView2 通訊軟體靜音也能抓取；自動模式跨品牌優先正在播放音訊的程式。預設模型改為 `gemini-3.5-live-translate-preview`；AI 會議紀要升級為 `gemini-3.5-flash-lite`（不再出現原始錯誤註解）。精簡音訊來源清單為合理通訊／瀏覽器／影音程式。三頁全面優化：中字微軟正黑體＋拉丁文字 Cambria、高對比按鈕、三頁全方向縮放（按鈕維持箭頭游標）、預設不鎖定置頂讓 Alt+Tab 正常切換、三頁頭部皆提供 ⚙ 設定（通話中可直接即時調整並無縫重連）、原文／譯文獨立字體大小（預設 12pt）與主題對比色自訂、連續串流修正跳針問題＋自動切段落、即時 Token 用量更新、暫停／繼續鍵、通話結束頁新增「捨棄（刪除檔案）」鍵、關閉翻譯窗格或通話結束窗格自動回到主窗格（僅關閉主窗格才結束程式）、所有匯出檔案（逐字稿 `.md`/`.txt`/`.srt`、會議紀要 `.md`/`.txt`、錄音 `.wav` 與工作階段檔）均自動加上日期與時間（`YYYYMMDD_HHMMSS`），以及 `start_translator.bat` 優先共用系統 Python／共用 `.venv` 實現秒開。
 - **v1.5.4（2026-12-22）** — Process Loopback 無聲串流修復：改原生格式擷取（48 kHz 立體聲 float／PCM，程式內轉 16 kHz mono），不再用可能啟用成功卻送靜音的 16 kHz mono＋AUTOCONVERTPCM；有 active 音訊 session 的程式標 🔊 並在自動模式優先；小窗顯示擷取 PID＋即時 RMS 電平＋格式。
 - **v1.5.3（2026-12-22）** — 實機執行檔名：監督者 Windows 實測顯示 Muse 是 `Muse.Root.exe`、WhatsApp 是 `WhatsApp.Root.exe`，自動擷取先前不認得，退回音量後訊號的系統 loopback、靜音時抓不到。自動指定程式比對現在涵蓋 `Muse.Root.exe`／`WhatsApp.Root.exe` 與所有已知品牌的 `*.Root.exe` 形式（未知品牌仍不誤抓），Muse 優先於瀏覽器；設定程式清單與系統匣列舉同步認得這些名稱。

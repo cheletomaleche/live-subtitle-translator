@@ -42,7 +42,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from crash_guard import sanitize
+from crash_guard import log_crash, sanitize, valid_api_key
 from dotenv import load_dotenv, set_key
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QMouseEvent
@@ -108,7 +108,7 @@ from translators import (
 )
 from usage_stats import UsageStats, estimate_tokens, format_usage_line
 
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 
 BASE_DIR = (
     Path(sys.executable).resolve().parent
@@ -576,7 +576,17 @@ class SettingsDialog(QDialog):
         self._refresh_color_buttons()
 
     def _on_accept(self) -> None:
-        self._api_keys[self._current_provider] = self.api_key_input.text().strip()
+        raw_key = self.api_key_input.text().strip()
+        if raw_key and not valid_api_key(raw_key):
+            provider_name = PROVIDER_NAME_MAP.get(
+                self._current_provider, self._current_provider)
+            QMessageBox.warning(
+                self,
+                tr(self._ui_lang, "warn_invalid_api_title"),
+                tr(self._ui_lang, "warn_invalid_api_msg", provider=provider_name),
+            )
+            return
+        self._api_keys[self._current_provider] = raw_key
         self.accept()
 
     def get_api_keys(self) -> dict[str, str]:
@@ -765,6 +775,8 @@ class SubtitleOverlayWindow(QWidget):
         self._last_outputs = None
         self._is_running = False
         self._paused = False
+        self._warning_open = False
+        self._last_warning_key: tuple[str, float] = ("", 0.0)
         self._started_monotonic: float | None = None
         self._elapsed_accum: float = 0.0
         self._drag_pos: QPoint | None = None
@@ -1428,6 +1440,63 @@ class SubtitleOverlayWindow(QWidget):
             self, lang=self.ui_lang, theme=self.theme, aggregate=aggregate)
         dlg.exec()
 
+    # ------------------------------------------------------------ warnings
+    def _show_warning(
+        self,
+        title: str,
+        message: str,
+        *,
+        offer_settings: bool = False,
+        dedup_key: str = "",
+        cooldown_sec: float = 8.0,
+    ) -> bool:
+        """Pop up a sanitized warning dialog for any error or anomaly.
+
+        Returns True if the user clicked 'Open Settings' (when offered).
+        Prevents stacking nested modals or spamming identical alerts during
+        reconnect loops.
+        """
+        safe_msg = sanitize(message, tuple(self.api_keys.values())).strip()
+        if not safe_msg:
+            return False
+        now = time.monotonic()
+        key = dedup_key or f"{title}:{safe_msg}"
+        if cooldown_sec > 0 and self._last_warning_key[0] == key:
+            if (now - self._last_warning_key[1]) < cooldown_sec:
+                return False
+        if self._warning_open:
+            return False
+        self._last_warning_key = (key, now)
+        self._warning_open = True
+        open_settings_clicked = False
+        try:
+            box = QMessageBox(self)
+            if self._pinned:
+                box.setWindowFlags(
+                    box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            box.setStyleSheet(build_dialog_stylesheet(self.theme))
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle(title)
+            box.setText(safe_msg)
+            settings_btn = None
+            if offer_settings:
+                settings_btn = box.addButton(
+                    tr(self.ui_lang, "warn_open_settings_btn"),
+                    QMessageBox.ButtonRole.AcceptRole,
+                )
+                box.addButton(QMessageBox.StandardButton.Cancel)
+            else:
+                box.setStandardButtons(QMessageBox.StandardButton.Ok)
+            box.exec()
+            open_settings_clicked = (
+                settings_btn is not None and box.clickedButton() is settings_btn
+            )
+        finally:
+            self._warning_open = False
+        if open_settings_clicked:
+            self._open_settings()
+        return open_settings_clicked
+
     # ------------------------------------------------------------- session
     def _confirm_recording_privacy(self) -> bool:
         """Privacy reminder before EVERY recording start (packages 1/2/3).
@@ -1443,43 +1512,78 @@ class SubtitleOverlayWindow(QWidget):
         return box.exec() == QMessageBox.StandardButton.Yes
 
     def _init_autosave_file(self, target_lang_label: str) -> None:
-        TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        now = self._session_start_time or datetime.now()
-        self._autosave_path = (
-            TRANSCRIPTS_DIR / f"transcript_{now.strftime('%Y%m%d_%H%M%S')}.md")
-        lang = self.ui_lang
-        header = (
-            f"{tr(lang, 'md_title')}\n\n"
-            f"- {tr(lang, 'md_start_time')}: {now.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"- {tr(lang, 'md_target_lang')}: {target_lang_label}\n"
-            f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)}"
-            f" ({self.model})\n\n---\n\n"
-        )
-        self._autosave_path.write_text(header, encoding="utf-8")
+        try:
+            TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+            now = self._session_start_time or datetime.now()
+            self._autosave_path = (
+                TRANSCRIPTS_DIR / f"transcript_{now.strftime('%Y%m%d_%H%M%S')}.md")
+            lang = self.ui_lang
+            header = (
+                f"{tr(lang, 'md_title')}\n\n"
+                f"- {tr(lang, 'md_start_time')}: {now.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"- {tr(lang, 'md_target_lang')}: {target_lang_label}\n"
+                f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)}"
+                f" ({self.model})\n\n---\n\n"
+            )
+            self._autosave_path.write_text(header, encoding="utf-8")
+        except Exception as exc:
+            self._autosave_path = None
+            log_crash("autosave init error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(self.ui_lang, "warn_export_error_title"),
+                tr(self.ui_lang, "warn_export_error_msg", err=exc),
+                dedup_key="autosave_init",
+                cooldown_sec=30.0,
+            )
 
     def _append_autosave(self, entry: dict) -> None:
         if not self._autosave_path:
             return
-        lang = self.ui_lang
-        lines = [f"### [{entry['time_str']}]\n"]
-        if entry["original"]:
-            lines.append(f"- **{tr(lang, 'md_orig')}**: {entry['original']}\n")
-        if entry["translated"]:
-            lines.append(f"- **{tr(lang, 'md_trans')}**: {entry['translated']}\n")
-        lines.append("\n")
-        with self._autosave_path.open("a", encoding="utf-8") as f:
-            f.write("".join(lines))
+        try:
+            lang = self.ui_lang
+            lines = [f"### [{entry['time_str']}]\n"]
+            if entry["original"]:
+                lines.append(f"- **{tr(lang, 'md_orig')}**: {entry['original']}\n")
+            if entry["translated"]:
+                lines.append(f"- **{tr(lang, 'md_trans')}**: {entry['translated']}\n")
+            lines.append("\n")
+            with self._autosave_path.open("a", encoding="utf-8") as f:
+                f.write("".join(lines))
+        except Exception as exc:
+            log_crash("autosave write error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(self.ui_lang, "warn_export_error_title"),
+                tr(self.ui_lang, "warn_export_error_msg", err=exc),
+                dedup_key="autosave_write",
+                cooldown_sec=30.0,
+            )
 
     def _start_translation(self) -> None:
         if self._is_running:
             return
         pkg = get_package(self.selected_package_id)
+        if pkg.transcript:
+            provider_name = PROVIDER_NAME_MAP.get(self.provider, self.provider)
+            if not self.api_key:
+                self._show_warning(
+                    tr(self.ui_lang, "warn_missing_api_title"),
+                    tr(self.ui_lang, "warn_missing_api_msg", provider=provider_name),
+                    offer_settings=True,
+                    cooldown_sec=0.0,
+                )
+                if not self.api_key or not valid_api_key(self.api_key):
+                    return
+            elif not valid_api_key(self.api_key):
+                self._show_warning(
+                    tr(self.ui_lang, "warn_invalid_api_title"),
+                    tr(self.ui_lang, "warn_invalid_api_msg", provider=provider_name),
+                    offer_settings=True,
+                    cooldown_sec=0.0,
+                )
+                if not valid_api_key(self.api_key):
+                    return
         if pkg.needs_privacy_reminder and not self._confirm_recording_privacy():
             return
-        if pkg.transcript and not self.api_key:
-            self._open_settings()
-            if not self.api_key:
-                return
 
         # Fresh session: previous results were already saved/exportable.
         self._transcript_entries = []
@@ -1498,25 +1602,36 @@ class SubtitleOverlayWindow(QWidget):
         self._active_package = pkg
         self._last_package = pkg
         self._autosave_path = None
-        if pkg.transcript:
-            self._init_autosave_file(self.lang_combo.currentText())
+        try:
+            if pkg.transcript:
+                self._init_autosave_file(self.lang_combo.currentText())
 
-        if pkg.record:
-            self._recorder = DualTrackRecorder()
-            self._recorder.start()
-            recorder = self._recorder
-            self._mic = create_mic_capturer(
-                on_chunk=lambda pcm: (
-                    recorder.feed("mic", pcm)
-                    if (self._recorder is recorder and not self._paused) else None
-                ),
-                on_error=self.sig_error.emit,
+            if pkg.record:
+                self._recorder = DualTrackRecorder()
+                self._recorder.start()
+                recorder = self._recorder
+                self._mic = create_mic_capturer(
+                    on_chunk=lambda pcm: (
+                        recorder.feed("mic", pcm)
+                        if (self._recorder is recorder and not self._paused) else None
+                    ),
+                    on_error=self.sig_error.emit,
+                )
+                self._mic.start()
+
+            self._is_running = True
+            self._started_monotonic = time.monotonic()
+            self._start_stream_workers(pkg)
+        except Exception as exc:
+            log_crash("start_translation error", exc, tuple(self.api_keys.values()))
+            self._stop_translation(finalize=False)
+            self._show_warning(
+                tr(self.ui_lang, "warn_start_error_title"),
+                tr(self.ui_lang, "warn_start_error_msg", err=exc),
+                offer_settings=True,
+                cooldown_sec=0.0,
             )
-            self._mic.start()
-
-        self._is_running = True
-        self._started_monotonic = time.monotonic()
-        self._start_stream_workers(pkg)
+            return
 
         self._timer.start()
         self.pause_btn.setText(tr(self.ui_lang, "pause_btn"))
@@ -1596,6 +1711,17 @@ class SubtitleOverlayWindow(QWidget):
         pkg = self._active_package
         if not self._is_running or pkg is None:
             return
+        if pkg.transcript and (not self.api_key or not valid_api_key(self.api_key)):
+            provider_name = PROVIDER_NAME_MAP.get(self.provider, self.provider)
+            key = "warn_missing_api_msg" if not self.api_key else "warn_invalid_api_msg"
+            title_key = "warn_missing_api_title" if not self.api_key else "warn_invalid_api_title"
+            self._show_warning(
+                tr(self.ui_lang, title_key),
+                tr(self.ui_lang, key, provider=provider_name),
+                offer_settings=True,
+                cooldown_sec=0.0,
+            )
+            return
         self._flush_current_turn()
         if self._translator:
             self._translator.stop()
@@ -1603,7 +1729,16 @@ class SubtitleOverlayWindow(QWidget):
         if self._record_capturer:
             self._record_capturer.stop()
             self._record_capturer = None
-        self._start_stream_workers(pkg)
+        try:
+            self._start_stream_workers(pkg)
+        except Exception as exc:
+            log_crash("hot_restart_stream error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(self.ui_lang, "warn_start_error_title"),
+                tr(self.ui_lang, "warn_start_error_msg", err=exc),
+                offer_settings=True,
+                cooldown_sec=0.0,
+            )
 
     def _toggle_pause(self) -> None:
         if not self._is_running:
@@ -1687,24 +1822,29 @@ class SubtitleOverlayWindow(QWidget):
             )
 
         def _finalize_in_thread() -> None:
-            outputs = finalize_session(
-                pkg, session_dir, entries, recorder,
-                stem=f"session_{file_stamp}",
-                header_lines=[
-                    "# Session / 工作階段",
-                    f"- Package: {pkg.id}",
-                    f"- Started: {started}",
-                ],
-                minutes_generator=lambda ents: generate_meeting_minutes(
-                    ents,
-                    provider=provider,
-                    api_key=api_key,
-                    selected_model=model,
-                    local_fallback=lambda: build_summary(ents),
-                    on_usage=_record_minutes_usage,
-                ),
-            )
-            self.sig_session_finalized.emit(outputs)
+            try:
+                outputs = finalize_session(
+                    pkg, session_dir, entries, recorder,
+                    stem=f"session_{file_stamp}",
+                    header_lines=[
+                        "# Session / 工作階段",
+                        f"- Package: {pkg.id}",
+                        f"- Started: {started}",
+                    ],
+                    minutes_generator=lambda ents: generate_meeting_minutes(
+                        ents,
+                        provider=provider,
+                        api_key=api_key,
+                        selected_model=model,
+                        local_fallback=lambda: build_summary(ents),
+                        on_usage=_record_minutes_usage,
+                    ),
+                )
+                self.sig_session_finalized.emit(outputs)
+            except Exception as exc:
+                log_crash("finalize_session error", exc, (api_key,))
+                self.sig_session_finalized.emit(None)
+                self.sig_error.emit(str(exc))
 
         threading.Thread(target=_finalize_in_thread, daemon=True).start()
 
@@ -1712,6 +1852,23 @@ class SubtitleOverlayWindow(QWidget):
         self._last_outputs = outputs
         if self.pages.currentIndex() == self.PAGE_RESULTS:
             self._show_results(outputs=outputs, generating=False)
+            if (
+                outputs is not None
+                and outputs.minutes_source == "local"
+                and outputs.minutes_error
+            ):
+                clean_err = sanitize(
+                    outputs.minutes_error, tuple(self.api_keys.values())
+                ).strip()
+                if len(clean_err) > 260:
+                    clean_err = clean_err[:257] + "..."
+                self._show_warning(
+                    tr(self.ui_lang, "warn_minutes_fallback_title"),
+                    tr(self.ui_lang, "warn_minutes_fallback_msg", err=clean_err),
+                    offer_settings=True,
+                    dedup_key=f"minutes_err:{clean_err[:80]}",
+                    cooldown_sec=10.0,
+                )
 
     # ---------------------------------------------------------------- mini
     def _tick_timer(self) -> None:
@@ -1991,11 +2148,19 @@ class SubtitleOverlayWindow(QWidget):
 
     def _handle_silence_warning(self) -> None:
         # Long total silence: likely muted system output (post-volume
-        # loopback hears nothing) or wrong device/app. Hint, don't die.
+        # loopback hears nothing) or wrong device/app. Alert clearly, don't die.
         if not self._is_running:
             return
+        warn_msg = tr(self.ui_lang, "silence_warning")
         self.status_label.setStyleSheet(f"color: {self.theme.warn_text};")
-        self.status_label.setText(tr(self.ui_lang, "silence_warning"))
+        self.status_label.setText(warn_msg)
+        self._show_warning(
+            tr(self.ui_lang, "warn_audio_silence_title"),
+            warn_msg,
+            offer_settings=True,
+            dedup_key="silence_warning",
+            cooldown_sec=60.0,
+        )
 
     def _handle_error(self, msg: str) -> None:
         # Defence in depth: never display a key, even if a backend
@@ -2003,6 +2168,24 @@ class SubtitleOverlayWindow(QWidget):
         msg = sanitize(msg, tuple(self.api_keys.values()))
         self.status_label.setStyleSheet(f"color: {self.theme.danger};")
         self.status_label.setText(msg)
+        if self.pages.currentIndex() == self.PAGE_SETUP:
+            self.setup_status.setText(msg)
+        low = msg.lower()
+        offer_settings = any(
+            tok in low for tok in (
+                "api key", "api_key", "apikey", "x-goog-api-key",
+                "401", "403", "unauthenticated", "permission_denied",
+                "invalid_api_key", "authentication", "unauthorized",
+                "device", "loopback", "microphone", "audio",
+            )
+        )
+        self._show_warning(
+            tr(self.ui_lang, "warn_error_title"),
+            msg,
+            offer_settings=offer_settings,
+            dedup_key=f"err:{msg[:100]}",
+            cooldown_sec=10.0,
+        )
 
     # ------------------------------------------------------------- results
     def _refresh_results_header(self) -> None:
@@ -2312,8 +2495,17 @@ class SubtitleOverlayWindow(QWidget):
                    else ".txt" if ".txt" in selected_filter else ".md")
             path = path.with_suffix(ext)
         path = self._ensure_timestamp_path(path, stamp)
-        path.write_text(self._format_export_content(entries, ext),
-                        encoding="utf-8")
+        try:
+            path.write_text(self._format_export_content(entries, ext),
+                            encoding="utf-8")
+        except Exception as exc:
+            log_crash("export_transcript error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(lang, "warn_export_error_title"),
+                tr(lang, "warn_export_error_msg", err=exc),
+                cooldown_sec=0.0,
+            )
+            return
         self.results_status.setText(
             tr(lang, "status_exported", filename=path.name))
 
@@ -2337,18 +2529,27 @@ class SubtitleOverlayWindow(QWidget):
         if dest.suffix.lower() not in {".md", ".txt"}:
             dest = dest.with_suffix(".txt" if ".txt" in selected_filter else ".md")
         dest = self._ensure_timestamp_path(dest, stamp)
-        content = outputs.summary_path.read_text(encoding="utf-8")
-        dt_str = (self._session_start_time or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
-        if dt_str not in content:
-            stamp_line = f"- {tr(lang, 'md_time')}: {dt_str}"
-            lines = content.splitlines()
-            if lines and lines[0].startswith("#"):
-                lines.insert(1, "")
-                lines.insert(2, stamp_line)
-                content = "\n".join(lines) + "\n"
-            else:
-                content = f"{stamp_line}\n\n{content}"
-        dest.write_text(content, encoding="utf-8")
+        try:
+            content = outputs.summary_path.read_text(encoding="utf-8")
+            dt_str = (self._session_start_time or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+            if dt_str not in content:
+                stamp_line = f"- {tr(lang, 'md_time')}: {dt_str}"
+                lines = content.splitlines()
+                if lines and lines[0].startswith("#"):
+                    lines.insert(1, "")
+                    lines.insert(2, stamp_line)
+                    content = "\n".join(lines) + "\n"
+                else:
+                    content = f"{stamp_line}\n\n{content}"
+            dest.write_text(content, encoding="utf-8")
+        except Exception as exc:
+            log_crash("export_minutes error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(lang, "warn_export_error_title"),
+                tr(lang, "warn_export_error_msg", err=exc),
+                cooldown_sec=0.0,
+            )
+            return
         self.results_status.setText(
             tr(lang, "status_exported", filename=dest.name))
 
@@ -2366,17 +2567,26 @@ class SubtitleOverlayWindow(QWidget):
             return
         stamp = self._export_stamp()
         dest_dir = Path(dest)
-        dest_dir.mkdir(parents=True, exist_ok=True)
         copied: list[Path] = []
-        for track, src in outputs.audio_paths.items():
-            src_path = Path(src)
-            if not src_path.exists():
-                continue
-            suffix = "" if track == "mixed" else f"_{track}"
-            dst_path = dest_dir / f"audio_{stamp}{suffix}{src_path.suffix}"
-            if src_path.resolve() != dst_path.resolve():
-                shutil.copy2(src_path, dst_path)
-            copied.append(dst_path)
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            for track, src in outputs.audio_paths.items():
+                src_path = Path(src)
+                if not src_path.exists():
+                    continue
+                suffix = "" if track == "mixed" else f"_{track}"
+                dst_path = dest_dir / f"audio_{stamp}{suffix}{src_path.suffix}"
+                if src_path.resolve() != dst_path.resolve():
+                    shutil.copy2(src_path, dst_path)
+                copied.append(dst_path)
+        except Exception as exc:
+            log_crash("export_audio error", exc, tuple(self.api_keys.values()))
+            self._show_warning(
+                tr(lang, "warn_export_error_title"),
+                tr(lang, "warn_export_error_msg", err=exc),
+                cooldown_sec=0.0,
+            )
+            return
         self.results_status.setText(tr(
             lang, "status_saved",
             folder=dest if copied else str(outputs.directory)))

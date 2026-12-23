@@ -23,6 +23,7 @@ import threading
 import traceback
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 CRASH_LOG = Path(__file__).resolve().parent / "crash.log"
 _FAULT_FH = None  # Keep faulthandler stream open for process lifetime.
@@ -33,6 +34,7 @@ _PATTERNS = [
     re.compile(r"(?i)(x-goog-api-key|x-api-key|authorization|api[_-]?key)"
                r"(\s*[:=]\s*|\s+)([^\s'\"]+)"),
     re.compile(r"\b(?:sk|AIza)[A-Za-z0-9._\-]{8,}"),
+    re.compile(r"\bAQ\.[A-Za-z0-9._\-]{8,}"),
 ]
 
 
@@ -74,28 +76,45 @@ def log_crash(kind: str, exc: BaseException | None = None,
         pass  # logging must never crash the app
 
 
-def install_crash_guard(secrets: object = ()) -> None:
+def install_crash_guard(
+    secrets: object = (),
+    on_error: Callable[[str], None] | None = None,
+) -> None:
     """Log uncaught exceptions instead of dying silently.
 
     Qt slots: PySide6 routes unhandled slot exceptions to
     sys.excepthook and may abort the process if it propagates; a
     logging hook that returns normally keeps the window alive.
+    When ``on_error`` is supplied, sanitized error summaries are also
+    forwarded to the UI so every unexpected failure shows a warning.
     """
     global _FAULT_FH
-    try:
-        _FAULT_FH = CRASH_LOG.open("a", encoding="utf-8")
-        faulthandler.enable(file=_FAULT_FH)  # native (audio/COM) crashes
-    except Exception:
-        pass
+    if _FAULT_FH is None:
+        try:
+            _FAULT_FH = CRASH_LOG.open("a", encoding="utf-8")
+            faulthandler.enable(file=_FAULT_FH)  # native (audio/COM) crashes
+        except Exception:
+            pass
+
+    def _notify(prefix: str, exc: BaseException | None) -> None:
+        if on_error is None or exc is None:
+            return
+        try:
+            msg = sanitize(f"{prefix}: {type(exc).__name__}: {exc}", secrets)
+            on_error(msg)
+        except Exception:
+            pass
 
     def _hook(exc_type, exc, tb):
         log_crash("uncaught (main/Qt)", exc, secrets)
         print(sanitize(f"Error logged to crash.log: {exc}", secrets),
               file=sys.stderr)
+        _notify("Unexpected error", exc)
 
     def _thread_hook(args):
         log_crash(f"uncaught (thread {args.thread.name})",
                   args.exc_value, secrets)
+        _notify(f"Background error ({args.thread.name})", args.exc_value)
 
     sys.excepthook = _hook
     threading.excepthook = _thread_hook
