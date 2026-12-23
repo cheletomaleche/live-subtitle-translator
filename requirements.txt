@@ -1,7 +1,9 @@
 google-genai>=2.3.0
-pyaudiowpatch>=0.2.12.6
+pyaudiowpatch>=0.2.12.6; sys_platform == "win32"
+PyAudio>=0.2.14; sys_platform == "darwin"
 PySide6>=6.7.0
 python-dotenv>=1.0.0
 zhconv>=1.4.3
 httpx>=0.27.0
 SpeechRecognition>=3.10.0
+audioop-lts>=0.2.1; python_version >= "3.13"

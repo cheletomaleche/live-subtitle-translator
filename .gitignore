@@ -6,4 +6,8 @@ transcripts/
 build/
 dist/
 *.spec
+sessions/
 usage_stats.json
+crash.log
+verify_out/
+*.bak*

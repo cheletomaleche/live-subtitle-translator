@@ -1,29 +1,53 @@
-"""Floating always-on-top translucent bilingual subtitle overlay using PySide6."""
+"""Live Meeting Translator UI (T-019 layout revision, v1.5.3).
+
+Three pages in one window, following the approved cb-preview-1..4 design
+(lavender theme by default, War Room four themes):
+
+1. Setup (C): five package cards (record / transcript / translation /
+   AI-minutes ticks + sent-out tag, selected card highlighted), top-bar
+   Settings / Token usage / Theme entries, AI-minutes notice bar, call
+   source, target language, platform status, Start. Recording packages
+   1/2/3 show the privacy reminder before every start; 4/5 do not.
+2. In-call mini window (B): runs only the selected package (1 = recording
+   status only, 2/4 = transcript only, 3/5 = transcript + live translation
+   with translation large / original small). Red dot + timer + package
+   badge + always-on-top toggle + Stop. Packages 2/3/4/5 keep a live
+   usage bar ("Token in X · out Y · N calls", updated every call, no
+   money); package 1 shows none. Packages 4/5 say "Capturing (no audio
+   file)", never "Recording". Changing package requires stopping and
+   re-selecting on the setup page.
+3. Results: transcript + translation on the left (translation large,
+   original small, timestamps), AI meeting minutes on the right (AI vs
+   non-AI fallback clearly labelled), export transcript / minutes / audio,
+   Clear, Back to setup. Existing finalize/export logic is reused.
+
+Settings: UI language, translation language pair (source auto-detect ->
+target, separate from UI language), provider, model, API key (local .env
+only), audio source, subtitle font size, glossary, theme (synced across
+setup / mini / results). Provider/model are locked while capturing.
+
+Token dashboard: usage counts only (this session / today / all time /
+by feature / by model) from local usage_stats.json. No money, prices,
+currency or budget anywhere.
+"""
 
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
+from crash_guard import sanitize
 from dotenv import load_dotenv, set_key
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (
-    QBrush,
-    QColor,
-    QFont,
-    QLinearGradient,
-    QMouseEvent,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPolygonF,
-    QRadialGradient,
-)
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QMouseEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -31,19 +55,15 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSizeGrip,
     QSpinBox,
-    QStyle,
-    QStyleOption,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -52,7 +72,32 @@ from PySide6.QtWidgets import (
 from audio_capture import LoopbackDevice, list_loopback_devices
 from gemini_translator import LANGUAGE_OPTIONS
 from i18n import UI_LANGUAGES, tr
+from meeting_minutes import generate_meeting_minutes
+from platform_audio import (
+    create_mic_capturer,
+    create_system_capturer,
+    current_os,
+    list_system_sources,
+)
 from process_loopback import TargetApp, list_audio_target_apps
+from session_packages import (
+    PACKAGES,
+    DualTrackRecorder,
+    build_summary,
+    copy_selected_outputs,
+    finalize_session,
+    get_package,
+)
+from themes import (
+    DEFAULT_THEME,
+    FONT_STACK_CSS,
+    THEME_ORDER,
+    Theme,
+    build_dialog_stylesheet,
+    build_stylesheet,
+    get_theme,
+    theme_label,
+)
 from translators import (
     DEFAULT_MODEL_BY_PROVIDER,
     PROVIDER_ENV_MAP,
@@ -61,14 +106,9 @@ from translators import (
     PROVIDER_OPTIONS,
     create_translator,
 )
-from usage_tracker import (
-    SUPPORTED_CURRENCIES,
-    VALID_CURRENCIES,
-    UsageTracker,
-    format_currency,
-    format_token_count,
-)
+from usage_stats import UsageStats, estimate_tokens, format_usage_line
 
+APP_VERSION = "1.5.5"
 
 BASE_DIR = (
     Path(sys.executable).resolve().parent
@@ -77,1009 +117,297 @@ BASE_DIR = (
 )
 ENV_PATH = BASE_DIR / ".env"
 TRANSCRIPTS_DIR = BASE_DIR / "transcripts"
+SESSIONS_DIR = BASE_DIR / "sessions"
 USAGE_STATS_PATH = BASE_DIR / "usage_stats.json"
-DEFAULT_THEME = "neon-noir"
-VALID_THEMES = {"dark", "light", "neon-noir"}
-DEFAULT_CURRENCY = "TWD"
 
 
-def _paint_neon_noir_chassis(
-    p: QPainter,
-    width: int,
-    height: int,
-    radius: float = 10.0,
-    bracket_len: float = 16.0,
-    margin: float = 3.0,
-    fill_void: bool = False,
-    glass_alpha: int = 238,
-) -> None:
-    """Paint Concept A (Neon Noir) obsidian glass HUD frame with dual-color brackets."""
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    w, h = float(width), float(height)
-    if fill_void:
-        p.fillRect(0, 0, width, height, QColor("#04060c"))
-
-    rect = QRectF(margin, margin, max(1.0, w - 2 * margin), max(1.0, h - 2 * margin))
-    path = QPainterPath()
-    path.addRoundedRect(rect, radius, radius)
-
-    # 1. Outer soft neon aura halo
-    for spread, alpha in ((2.2, 28), (1.1, 54)):
-        glow_rect = rect.adjusted(-spread, -spread, spread, spread)
-        glow_path = QPainterPath()
-        glow_path.addRoundedRect(glow_rect, radius + spread, radius + spread)
-        grad_glow = QLinearGradient(0, 0, w, h)
-        grad_glow.setColorAt(0.0, QColor(0, 240, 255, alpha))
-        grad_glow.setColorAt(0.55, QColor(124, 58, 237, int(alpha * 0.6)))
-        grad_glow.setColorAt(1.0, QColor(255, 42, 133, alpha))
-        p.setPen(QPen(QBrush(grad_glow), 1.4))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(glow_path)
-
-    # 2. Deep midnight obsidian glass gradient + ambient cyan/magenta bloom + micro-scanlines
-    p.save()
-    p.setClipPath(path)
-
-    base_grad = QLinearGradient(0, 0, w, h)
-    base_grad.setColorAt(0.0, QColor(8, 11, 20, glass_alpha))
-    base_grad.setColorAt(0.5, QColor(7, 9, 15, glass_alpha))
-    base_grad.setColorAt(1.0, QColor(12, 9, 22, glass_alpha))
-    p.fillPath(path, base_grad)
-
-    cyan_bloom = QRadialGradient(QPointF(w * 0.14, h * 0.08), max(1.0, w * 0.45))
-    cyan_bloom.setColorAt(0.0, QColor(0, 240, 255, 25))
-    cyan_bloom.setColorAt(0.55, QColor(0, 240, 255, 7))
-    cyan_bloom.setColorAt(1.0, QColor(0, 240, 255, 0))
-    p.fillRect(rect, cyan_bloom)
-
-    mag_bloom = QRadialGradient(QPointF(w * 0.88, h * 0.92), max(1.0, w * 0.42))
-    mag_bloom.setColorAt(0.0, QColor(255, 42, 133, 22))
-    mag_bloom.setColorAt(0.55, QColor(255, 42, 133, 6))
-    mag_bloom.setColorAt(1.0, QColor(255, 42, 133, 0))
-    p.fillRect(rect, mag_bloom)
-
-    p.setPen(QPen(QColor(0, 240, 255, 7), 1.0))
-    y = int(margin) + 2
-    y_end = int(h - margin)
-    x_left, x_right = int(margin), int(w - margin)
-    while y < y_end:
-        p.drawLine(x_left, y, x_right, y)
-        y += 3
-
-    # Top glowing cyan -> yellow -> magenta energy strip
-    strip_w = min(220.0, w * 0.28)
-    strip_x = (w - strip_w) / 2.0
-    strip_grad = QLinearGradient(strip_x, margin, strip_x + strip_w, margin)
-    strip_grad.setColorAt(0.0, QColor(0, 240, 255, 0))
-    strip_grad.setColorAt(0.25, QColor(0, 240, 255, 235))
-    strip_grad.setColorAt(0.5, QColor(252, 238, 10, 215))
-    strip_grad.setColorAt(0.75, QColor(255, 42, 133, 235))
-    strip_grad.setColorAt(1.0, QColor(255, 42, 133, 0))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QBrush(strip_grad))
-    p.drawRect(QRectF(strip_x, margin, strip_w, 2.0))
-
-    p.restore()
-
-    # 3. Crisp neon hairline border
-    border_grad = QLinearGradient(0, 0, w, h)
-    border_grad.setColorAt(0.0, QColor(0, 240, 255, 215))
-    border_grad.setColorAt(0.45, QColor(0, 240, 255, 75))
-    border_grad.setColorAt(0.7, QColor(168, 85, 247, 90))
-    border_grad.setColorAt(1.0, QColor(255, 42, 133, 200))
-    p.setPen(QPen(QBrush(border_grad), 1.25))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(path)
-
-    # 4. Dual-color L-shaped HUD corner brackets
-    o = margin + 0.5
-    x0, y0 = o, o
-    x1, y1 = w - o, h - o
-
-    cyan_pen = QPen(QColor("#00f0ff"), 2.2)
-    cyan_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
-    p.setPen(cyan_pen)
-    p.drawLine(QPointF(x0 + 2, y0), QPointF(x0 + bracket_len, y0))
-    p.drawLine(QPointF(x0, y0 + 2), QPointF(x0, y0 + bracket_len))
-    p.drawLine(QPointF(x1 - bracket_len, y1), QPointF(x1 - 2, y1))
-    p.drawLine(QPointF(x1, y1 - bracket_len), QPointF(x1, y1 - 2))
-
-    mag_pen = QPen(QColor("#ff2a85"), 2.2)
-    mag_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
-    p.setPen(mag_pen)
-    p.drawLine(QPointF(x1 - bracket_len, y0), QPointF(x1 - 2, y0))
-    p.drawLine(QPointF(x1, y0 + 2), QPointF(x1, y0 + bracket_len))
-    p.drawLine(QPointF(x0 + 2, y1), QPointF(x0 + bracket_len, y1))
-    p.drawLine(QPointF(x0, y1 - bracket_len), QPointF(x0, y1 - 2))
+def _escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", "<br>")
+    )
 
 
-class ThemedContainerWidget(QWidget):
-    """Overlay container that renders native QSS in dark/light and QPainter HUD in neon-noir."""
+class PackageCard(QFrame):
+    """One selectable session-package card on the setup page (preview C)."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._neon_noir = False
+    clicked = Signal(int)
 
-    def set_neon_noir(self, enabled: bool) -> None:
-        if self._neon_noir != enabled:
-            self._neon_noir = enabled
-            self.update()
+    def __init__(self, package_id: int) -> None:
+        super().__init__()
+        self.package_id = package_id
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(168)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(6)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        if not self._neon_noir:
-            opt = QStyleOption()
-            opt.initFrom(self)
-            p = QPainter(self)
-            self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, p, self)
-            p.end()
-            return
-        p = QPainter(self)
-        _paint_neon_noir_chassis(
-            p,
-            self.width(),
-            self.height(),
-            radius=10.0,
-            bracket_len=16.0,
-            margin=3.0,
-            fill_void=False,
-            glass_alpha=238,
+        top = QHBoxLayout()
+        self.number_label = QLabel(str(package_id))
+        self.number_label.setFixedSize(44, 44)
+        self.number_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(self.number_label)
+        top.addStretch()
+        self.selected_label = QLabel()
+        top.addWidget(self.selected_label)
+        layout.addLayout(top)
+
+        self.title_label = QLabel()
+        self.title_label.setWordWrap(True)
+        self.title_label.setStyleSheet("font-size: 17px; font-weight: 700;")
+        layout.addWidget(self.title_label)
+        layout.addSpacing(8)
+
+        self.feat_labels: dict[str, QLabel] = {}
+        for key in ("record", "transcript", "translation", "minutes"):
+            label = QLabel()
+            label.setStyleSheet("font-size: 13px;")
+            self.feat_labels[key] = label
+            layout.addWidget(label)
+        layout.addSpacing(8)
+
+        self.tag_label = QLabel()
+        layout.addWidget(self.tag_label, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.package_id)
+        super().mousePressEvent(event)
+
+    def refresh(self, lang: str, theme: Theme, selected: bool) -> None:
+        pkg = PACKAGES[self.package_id]
+        border_w = 3 if selected else 1
+        bg = theme.surface_alt if selected else theme.surface
+        border = theme.accent if selected else theme.border
+        self.setStyleSheet(
+            f"PackageCard {{ background-color: {bg};"
+            f" border: {border_w}px solid {border}; border-radius: 14px; }}"
         )
-        p.end()
-
-
-class NeonDividerWidget(QWidget):
-    """1px neon gradient hairline divider (shown only in neon-noir theme)."""
-
-    def __init__(self, reverse: bool = False, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._reverse = reverse
-        self.setFixedHeight(2)
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        p = QPainter(self)
-        w = float(self.width())
-        grad = QLinearGradient(0, 0, w, 0)
-        if not self._reverse:
-            grad.setColorAt(0.0, QColor(0, 240, 255, 225))
-            grad.setColorAt(0.35, QColor(0, 240, 255, 85))
-            grad.setColorAt(0.75, QColor(255, 42, 133, 95))
-            grad.setColorAt(1.0, QColor(255, 42, 133, 210))
-        else:
-            grad.setColorAt(0.0, QColor(0, 240, 255, 120))
-            grad.setColorAt(0.5, QColor(0, 240, 255, 45))
-            grad.setColorAt(1.0, QColor(255, 42, 133, 125))
-        p.fillRect(0, 0, self.width(), 1, grad)
-        p.end()
-
-
-class ThemedComboBox(QComboBox):
-    """QComboBox with native painting in dark/light and crisp cyan vector chevron in neon-noir."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._neon_noir = False
-
-    def set_neon_noir(self, enabled: bool) -> None:
-        if self._neon_noir != enabled:
-            self._neon_noir = enabled
-            self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
-        if not self._neon_noir:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        cx = self.width() - 11.0
-        cy = self.height() / 2.0 + 1.0
-        tri = QPolygonF(
-            [
-                QPointF(cx - 4.0, cy - 2.5),
-                QPointF(cx + 4.0, cy - 2.5),
-                QPointF(cx, cy + 2.8),
-            ]
+        circle_bg = theme.accent if selected else theme.border
+        self.number_label.setStyleSheet(
+            f"background-color: {circle_bg}; color: {theme.on_accent if selected else theme.muted};"
+            " border-radius: 22px; font-size: 18px; font-weight: 700;"
         )
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#00f0ff"))
-        p.drawPolygon(tri)
-        p.end()
-
-
-class ThemedSpinBox(QSpinBox):
-    """QSpinBox with native painting in dark/light and crisp cyan vector up/down arrows in neon-noir."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._neon_noir = False
-
-    def set_neon_noir(self, enabled: bool) -> None:
-        if self._neon_noir != enabled:
-            self._neon_noir = enabled
-            self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
-        if not self._neon_noir:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        btn_w = 18.0
-        cx = self.width() - btn_w / 2.0 - 1.0
-        mid_y = self.height() / 2.0
-
-        # Subtle horizontal split between up and down spin buttons
-        p.setPen(QPen(QColor(0, 240, 255, 70), 1.0))
-        p.drawLine(QPointF(self.width() - btn_w - 1.0, mid_y), QPointF(self.width() - 2.0, mid_y))
-
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#00f0ff"))
-        up_cy = mid_y / 2.0 + 0.5
-        up_tri = QPolygonF(
-            [
-                QPointF(cx - 3.5, up_cy + 2.0),
-                QPointF(cx + 3.5, up_cy + 2.0),
-                QPointF(cx, up_cy - 2.2),
-            ]
+        self.selected_label.setText(tr(lang, "selected_badge") if selected else "")
+        self.selected_label.setStyleSheet(
+            f"background-color: {theme.accent}; color: {theme.on_accent};"
+            " border-radius: 10px; padding: 2px 10px; font-weight: 700;"
+            if selected else "background: transparent;"
         )
-        p.drawPolygon(up_tri)
-
-        dn_cy = mid_y + (self.height() - mid_y) / 2.0 - 0.5
-        dn_tri = QPolygonF(
-            [
-                QPointF(cx - 3.5, dn_cy - 2.0),
-                QPointF(cx + 3.5, dn_cy - 2.0),
-                QPointF(cx, dn_cy + 2.2),
-            ]
+        self.title_label.setText(tr(lang, f"pkg_name_{self.package_id}"))
+        self.title_label.setStyleSheet(
+            f"color: {theme.text}; font-size: 17px; font-weight: 700;"
         )
-        p.drawPolygon(dn_tri)
-        p.end()
-
-
-class ThemedSizeGrip(QSizeGrip):
-    """QSizeGrip with native painting in dark/light and cyan/yellow diagonal grip in neon-noir."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._neon_noir = False
-        self.setFixedSize(14, 14)
-
-    def set_neon_noir(self, enabled: bool) -> None:
-        if self._neon_noir != enabled:
-            self._neon_noir = enabled
-            self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        if not self._neon_noir:
-            super().paintEvent(event)
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setPen(QPen(QColor(0, 240, 255, 195), 1.4))
-        p.drawLine(12, 4, 4, 12)
-        p.drawLine(12, 8, 8, 12)
-        p.setPen(QPen(QColor("#fcee0a"), 1.6))
-        p.drawLine(12, 11, 11, 12)
-        p.end()
-
-
-def _dialog_stylesheet(theme: str) -> str:
-    if theme == "neon-noir":
-        return """
-            QDialog {
-                background-color: #04060c;
-                color: #e6f7ff;
-                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
-            }
-            QLabel { color: #cde6f8; background: transparent; }
-            QTabWidget::pane {
-                border: 1px solid rgba(0, 240, 255, 85);
-                border-radius: 7px;
-                background-color: rgba(8, 12, 24, 228);
-                padding: 4px;
-                top: -1px;
-            }
-            QTabBar::tab {
-                background-color: rgba(13, 20, 38, 210);
-                color: #7b93b2;
-                border: 1px solid rgba(0, 240, 255, 45);
-                border-bottom: none;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                padding: 7px 16px;
-                margin-right: 5px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            QTabBar::tab:selected {
-                background-color: rgba(11, 20, 40, 245);
-                color: #00f0ff;
-                border: 1px solid rgba(0, 240, 255, 180);
-                border-top: 2px solid #00f0ff;
-                border-bottom: 1px solid #080c18;
-                font-weight: 700;
-            }
-            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
-                background-color: #0b1121;
-                color: #e6f7ff;
-                border: 1px solid rgba(0, 240, 255, 95);
-                border-radius: 5px;
-                padding: 5px 8px;
-            }
-            QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {
-                border: 1px solid #00f0ff;
-            }
-            QComboBox::drop-down {
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 22px;
-                border-left: 1px solid rgba(0, 240, 255, 55);
-                background: transparent;
-            }
-            QComboBox::down-arrow {
-                image: none;
-                width: 0px;
-                height: 0px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #0b1121;
-                color: #e6f7ff;
-                border: 1px solid #00f0ff;
-                selection-background-color: rgba(0, 240, 255, 65);
-                selection-color: #ffffff;
-            }
-            QTableWidget {
-                background-color: #070b16;
-                alternate-background-color: #0b1122;
-                color: #e6f7ff;
-                gridline-color: rgba(0, 240, 255, 28);
-                border: 1px solid rgba(0, 240, 255, 78);
-                border-radius: 6px;
-                selection-background-color: rgba(0, 240, 255, 36);
-                selection-color: #ffffff;
-                outline: 0;
-            }
-            QTableWidget::item { padding: 2px 4px; }
-            QHeaderView::section {
-                background-color: #0d162c;
-                color: #00f0ff;
-                padding: 6px 3px;
-                border: none;
-                border-right: 1px solid rgba(0, 240, 255, 24);
-                border-bottom: 1.5px solid rgba(0, 240, 255, 135);
-                font-size: 10.5px;
-                font-weight: 700;
-            }
-            QFrame#statCard {
-                background-color: rgba(10, 15, 28, 238);
-                border: 1px solid rgba(0, 240, 255, 55);
-                border-radius: 6px;
-            }
-            QPushButton {
-                background-color: rgba(14, 22, 42, 230);
-                color: #e0faff;
-                border: 1px solid rgba(0, 240, 255, 95);
-                border-radius: 5px;
-                padding: 5px 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: rgba(0, 240, 255, 38);
-                border: 1px solid #00f0ff;
-                color: #ffffff;
-            }
-            QPushButton#cyanBtn {
-                background-color: rgba(0, 240, 255, 24);
-                color: #67e8f9;
-                border: 1px solid #00f0ff;
-            }
-            QPushButton#cyanBtn:hover {
-                background-color: rgba(0, 240, 255, 52);
-                color: #ffffff;
-            }
-            QPushButton#dangerBtn {
-                background-color: rgba(255, 42, 133, 30);
-                color: #ff7eb6;
-                border: 1px solid #ff2a85;
-            }
-            QPushButton#dangerBtn:hover {
-                background-color: #ff2a85;
-                color: #ffffff;
-            }
-            QPushButton#cancelBtn {
-                background-color: rgba(18, 25, 44, 220);
-                color: #9bb4cf;
-                border: 1px solid rgba(148, 163, 184, 80);
-            }
-            QPushButton#cancelBtn:hover {
-                border: 1px solid #00f0ff;
-                color: #e6f7ff;
-            }
-            QPushButton#primaryCtaBtn {
-                background-color: #fcee0a;
-                color: #07090f;
-                border: 1px solid #fff670;
-                border-radius: 5px;
-                font-weight: 800;
-            }
-            QPushButton#primaryCtaBtn:hover {
-                background-color: #fff34d;
-                color: #04060c;
-            }
-            QPushButton#iconBtn {
-                padding: 3px 0px;
-            }
-            QSpinBox::up-button, QSpinBox::down-button {
-                background-color: rgba(0, 240, 255, 22);
-                border-left: 1px solid rgba(0, 240, 255, 70);
-                width: 18px;
-            }
-            QSpinBox::up-button:hover, QSpinBox::down-button:hover {
-                background-color: rgba(0, 240, 255, 55);
-            }
-            QSpinBox::up-arrow, QSpinBox::down-arrow {
-                image: none;
-                width: 0px;
-                height: 0px;
-            }
-            QScrollBar:vertical {
-                background: rgba(10, 16, 30, 150);
-                width: 6px;
-                border-radius: 3px;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(0, 240, 255, 130);
-                border-radius: 3px;
-                min-height: 20px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-        """
-    if theme == "light":
-        return """
-            QDialog { background-color: #f8fafc; color: #0f172a; }
-            QLabel { color: #1e293b; }
-            QTabWidget::pane {
-                border: 1px solid #cbd5e1;
-                border-radius: 8px;
-                background-color: #ffffff;
-                padding: 6px;
-            }
-            QTabBar::tab {
-                background-color: #e2e8f0;
-                color: #334155;
-                padding: 6px 14px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                margin-right: 4px;
-            }
-            QTabBar::tab:selected {
-                background-color: #ffffff;
-                color: #0f172a;
-                font-weight: 600;
-            }
-            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
-                background-color: #ffffff;
-                color: #0f172a;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 6px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #ffffff;
-                color: #0f172a;
-                selection-background-color: #2563eb;
-                selection-color: #ffffff;
-            }
-            QTableWidget {
-                background-color: #ffffff;
-                color: #0f172a;
-                gridline-color: #e2e8f0;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-            }
-            QHeaderView::section {
-                background-color: #f1f5f9;
-                color: #334155;
-                padding: 5px;
-                border: none;
-                border-bottom: 1px solid #cbd5e1;
-                font-weight: 600;
-            }
-            QFrame#statCard {
-                background-color: #f1f5f9;
-                border: 1px solid #cbd5e1;
-                border-radius: 8px;
-            }
-            QPushButton {
-                background-color: #2563eb;
-                color: white;
-                border: none;
-                border-radius: 6px;
-                padding: 6px 14px;
-            }
-            QPushButton:hover { background-color: #1d4ed8; }
-            QPushButton#dangerBtn { background-color: #dc2626; }
-            QPushButton#dangerBtn:hover { background-color: #b91c1c; }
-        """
-    return """
-        QDialog { background-color: #1e2028; color: #f0f2f5; }
-        QLabel { color: #d8dce3; }
-        QTabWidget::pane {
-            border: 1px solid #353948;
-            border-radius: 8px;
-            background-color: #232630;
-            padding: 6px;
+        states = {
+            "record": pkg.record,
+            "transcript": pkg.transcript,
+            "translation": pkg.translation,
+            "minutes": pkg.transcript,  # AI minutes for 2/3/4/5, never 1
         }
-        QTabBar::tab {
-            background-color: #2b2e3b;
-            color: #9aa4b8;
-            padding: 6px 14px;
-            border-top-left-radius: 6px;
-            border-top-right-radius: 6px;
-            margin-right: 4px;
-        }
-        QTabBar::tab:selected {
-            background-color: #353948;
-            color: #ffffff;
-            font-weight: 600;
-        }
-        QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {
-            background-color: #2b2e3b;
-            color: #ffffff;
-            border: 1px solid #3f4456;
-            border-radius: 6px;
-            padding: 6px;
-        }
-        QComboBox QAbstractItemView {
-            background-color: #2b2e3b;
-            color: #ffffff;
-            selection-background-color: #3a7afe;
-        }
-        QTableWidget {
-            background-color: #1e2028;
-            color: #f0f2f5;
-            gridline-color: #353948;
-            border: 1px solid #3f4456;
-            border-radius: 6px;
-        }
-        QHeaderView::section {
-            background-color: #2b2e3b;
-            color: #cbd5e1;
-            padding: 5px;
-            border: none;
-            border-bottom: 1px solid #3f4456;
-            font-weight: 600;
-        }
-        QFrame#statCard {
-            background-color: #2b2e3b;
-            border: 1px solid #3f4456;
-            border-radius: 8px;
-        }
-        QPushButton {
-            background-color: #3a7afe;
-            color: white;
-            border: none;
-            border-radius: 6px;
-            padding: 6px 14px;
-        }
-        QPushButton:hover { background-color: #4f88ff; }
-        QPushButton#dangerBtn { background-color: #c93b3b; }
-        QPushButton#dangerBtn:hover { background-color: #dc2626; }
-    """
-
-
-def _overlay_stylesheet(theme: str) -> str:
-    if theme == "neon-noir":
-        return """
-            #container {
-                background-color: transparent;
-                border: none;
-            }
-            QPushButton {
-                background-color: rgba(14, 22, 40, 225);
-                color: #dff8ff;
-                border: 1px solid rgba(0, 240, 255, 88);
-                border-radius: 5px;
-                padding: 3px 8px;
-                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
-                font-size: 11.5px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: rgba(0, 240, 255, 38);
-                border: 1px solid #00f0ff;
-                color: #ffffff;
-            }
-            QPushButton#settingsBtn {
-                border: 1px solid rgba(0, 240, 255, 145);
-                color: #67e8f9;
-            }
-            QPushButton#winBtn {
-                background-color: rgba(14, 22, 40, 195);
-                color: #8fb6d9;
-                border: 1px solid rgba(0, 240, 255, 58);
-                border-radius: 4px;
-                padding: 0px;
-                font-size: 11px;
-            }
-            QPushButton#winBtn:hover {
-                border: 1px solid #00f0ff;
-                color: #ffffff;
-            }
-            QPushButton#closeBtn {
-                background-color: rgba(255, 42, 133, 30);
-                color: #ff6ea9;
-                border: 1px solid rgba(255, 42, 133, 130);
-                border-radius: 4px;
-                padding: 0px;
-                font-size: 11px;
-            }
-            QPushButton#closeBtn:hover {
-                background-color: #ff2a85;
-                color: #ffffff;
-            }
-            QComboBox {
-                background-color: rgba(12, 19, 36, 238);
-                color: #e0faff;
-                border: 1px solid rgba(0, 240, 255, 130);
-                border-radius: 5px;
-                padding: 3px 22px 3px 8px;
-                font-family: 'Microsoft JhengHei UI', 'Segoe UI';
-                font-size: 11.5px;
-                font-weight: 600;
-            }
-            QComboBox::drop-down {
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 22px;
-                border-left: 1px solid rgba(0, 240, 255, 55);
-                background: transparent;
-            }
-            QComboBox::down-arrow {
-                image: none;
-                width: 0px;
-                height: 0px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #0b1121;
-                color: #e6f7ff;
-                border: 1px solid #00f0ff;
-                selection-background-color: rgba(0, 240, 255, 65);
-                selection-color: #ffffff;
-            }
-            QScrollBar:vertical {
-                background: rgba(10, 16, 30, 140);
-                width: 5px;
-                border-radius: 2px;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(0, 240, 255, 130);
-                border-radius: 2px;
-                min-height: 24px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-        """
-    if theme == "light":
-        return """
-            #container {
-                background-color: rgba(248, 250, 252, 238);
-                border: 1px solid rgba(15, 23, 42, 42);
-                border-radius: 14px;
-            }
-            QPushButton {
-                background-color: rgba(15, 23, 42, 16);
-                color: #0f172a;
-                border: 1px solid rgba(15, 23, 42, 28);
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 12px;
-            }
-            QPushButton:hover {
-                background-color: rgba(15, 23, 42, 32);
-            }
-            QComboBox {
-                background-color: rgba(255, 255, 255, 210);
-                color: #0f172a;
-                border: 1px solid rgba(15, 23, 42, 32);
-                border-radius: 6px;
-                padding: 4px 8px;
-                font-size: 12px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #ffffff;
-                color: #0f172a;
-                selection-background-color: #2563eb;
-                selection-color: #ffffff;
-            }
-        """
-    return """
-        #container {
-            background-color: rgba(18, 20, 26, 224);
-            border: 1px solid rgba(255, 255, 255, 38);
-            border-radius: 14px;
-        }
-        QPushButton {
-            background-color: rgba(255, 255, 255, 22);
-            color: #f0f2f5;
-            border: 1px solid rgba(255, 255, 255, 28);
-            border-radius: 6px;
-            padding: 4px 10px;
-            font-size: 12px;
-        }
-        QPushButton:hover {
-            background-color: rgba(255, 255, 255, 42);
-        }
-        QComboBox {
-            background-color: rgba(255, 255, 255, 22);
-            color: #f0f2f5;
-            border: 1px solid rgba(255, 255, 255, 28);
-            border-radius: 6px;
-            padding: 4px 8px;
-            font-size: 12px;
-        }
-        QComboBox QAbstractItemView {
-            background-color: #1e2028;
-            color: #f0f2f5;
-            selection-background-color: #3a7afe;
-        }
-    """
+        for key, on in states.items():
+            name = tr(lang, f"feat_{key}")
+            if key == "record" and on:
+                text, color = f"{name} ●", theme.danger
+            elif on:
+                text, color = f"{name} ✓", theme.accent
+            else:
+                text, color = f"{name} —", theme.muted
+            self.feat_labels[key].setText(text)
+            self.feat_labels[key].setStyleSheet(f"color: {color}; font-size: 13px;")
+        self.tag_label.setText(
+            tr(lang, "tag_transcript_sent" if pkg.transcript else "tag_no_send")
+        )
+        self.tag_label.setStyleSheet(
+            f"background-color: {theme.warn_bg}; color: {theme.warn_text};"
+            f" border: 1px solid {theme.warn_border};"
+            " border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+        )
 
 
 class SettingsDialog(QDialog):
-    """Settings modal with General tab (language, theme, provider, model, audio, glossary) and Usage Dashboard tab."""
+    """Settings: UI language, translation pair, provider/model/key (local
+    .env only), audio source, separate original/translated font sizes &
+    colors, theme, glossary. Can be adjusted live even during a call."""
 
     def __init__(
         self,
         parent: QWidget,
+        *,
         ui_lang: str,
         provider: str,
         model: str,
         api_keys: dict[str, str],
         glossary: str,
         selected_source: tuple[str, int | None, str],
-        font_size: int,
-        theme: str = DEFAULT_THEME,
-        usage_tracker: UsageTracker | None = None,
-        cost_currency: str = DEFAULT_CURRENCY,
+        trans_font_size: int,
+        orig_font_size: int,
+        trans_color: str,
+        orig_color: str,
+        target_lang_code: str,
+        theme_id: str,
+        capturing: bool,
     ) -> None:
         super().__init__(parent)
         self._ui_lang = ui_lang
-        self._theme = theme if theme in VALID_THEMES else DEFAULT_THEME
-        self._cost_currency = (
-            cost_currency if cost_currency in VALID_CURRENCIES else DEFAULT_CURRENCY
-        )
         self._api_keys = dict(api_keys)
         self._current_provider = provider
         self._selected_source = selected_source
-        self._usage_tracker = usage_tracker
+        self._capturing = capturing
+        self._trans_color_override = (trans_color or "").strip()
+        self._orig_color_override = (orig_color or "").strip()
 
-        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-        self.setMinimumWidth(660)
-        self.setMinimumHeight(560)
-        self.resize(680, 595)
+        flags = (
+            self.windowFlags()
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        if getattr(parent, "_pinned", False):
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setMinimumWidth(600)
+        self.setStyleSheet(build_dialog_stylesheet(get_theme(theme_id)))
 
         layout = QVBoxLayout(self)
-        self._root_layout = layout
-
-        # Optional Neon Noir HUD header strip (hidden in native dark/light themes)
-        self._neon_header = QWidget()
-        neon_hdr_layout = QHBoxLayout(self._neon_header)
-        neon_hdr_layout.setContentsMargins(2, 2, 2, 2)
-        neon_hdr_layout.setSpacing(8)
-        self._neon_badge = QLabel("SYS // CONFIG")
-        self._neon_badge.setStyleSheet(
-            "background-color: rgba(0, 240, 255, 22); color: #00f0ff; "
-            "border: 1px solid rgba(0, 240, 255, 125); border-radius: 3px; "
-            "padding: 2px 7px; font-family: 'Cascadia Mono', 'Consolas'; "
-            "font-size: 10px; font-weight: 700;"
-        )
-        neon_hdr_layout.addWidget(self._neon_badge)
-        self._neon_header_title = QLabel()
-        self._neon_header_title.setStyleSheet(
-            "color: #ecfeff; font-family: 'Microsoft JhengHei UI', 'Segoe UI'; "
-            "font-size: 14px; font-weight: 700; background: transparent; border: none;"
-        )
-        neon_hdr_layout.addWidget(self._neon_header_title)
-        neon_hdr_layout.addStretch(1)
-        self._neon_theme_chip = QLabel("THEME: NEON NOIR")
-        self._neon_theme_chip.setStyleSheet(
-            "color: #ff7eb6; font-family: 'Cascadia Mono', 'Consolas'; "
-            "font-size: 10px; font-weight: 700; letter-spacing: 0.6px; "
-            "background: rgba(255, 42, 133, 18); border: 1px solid rgba(255, 42, 133, 100); "
-            "border-radius: 3px; padding: 2px 7px;"
-        )
-        neon_hdr_layout.addWidget(self._neon_theme_chip)
-        layout.addWidget(self._neon_header)
-
-        self._neon_divider = NeonDividerWidget(reverse=False)
-        layout.addWidget(self._neon_divider)
-
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
-
-        # --- Tab 1: General Settings ---
-        general_tab = QWidget()
-        general_layout = QVBoxLayout(general_tab)
         self.form = QFormLayout()
 
-        # UI Language
         self.ui_lang_label = QLabel()
-        self.ui_lang_combo = ThemedComboBox()
+        self.ui_lang_combo = QComboBox()
         for code, label in UI_LANGUAGES:
             self.ui_lang_combo.addItem(label, code)
-        ui_idx = max(0, self.ui_lang_combo.findData(ui_lang))
-        self.ui_lang_combo.setCurrentIndex(ui_idx)
+        self.ui_lang_combo.setCurrentIndex(
+            max(0, self.ui_lang_combo.findData(ui_lang)))
         self.form.addRow(self.ui_lang_label, self.ui_lang_combo)
 
-        # Theme (Dark / Light / Neon Noir)
-        self.theme_label = QLabel()
-        self.theme_combo = ThemedComboBox()
-        self.theme_combo.addItem("", "dark")
-        self.theme_combo.addItem("", "light")
-        self.theme_combo.addItem("", "neon-noir")
-        theme_idx = max(0, self.theme_combo.findData(self._theme))
-        self.theme_combo.setCurrentIndex(theme_idx)
-        self.form.addRow(self.theme_label, self.theme_combo)
+        # Translation language pair: source auto-detect -> target,
+        # independent of the UI language.
+        self.target_lang_label = QLabel()
+        target_row = QHBoxLayout()
+        self.source_auto_label = QLabel()
+        target_row.addWidget(self.source_auto_label)
+        self.target_lang_combo = QComboBox()
+        for label, _prompt, code in LANGUAGE_OPTIONS:
+            self.target_lang_combo.addItem(label, code)
+        self.target_lang_combo.setCurrentIndex(
+            max(0, self.target_lang_combo.findData(target_lang_code)))
+        target_row.addWidget(self.target_lang_combo, 1)
+        self.form.addRow(self.target_lang_label, target_row)
 
-        # AI Provider
         self.provider_label = QLabel()
-        self.provider_combo = ThemedComboBox()
+        self.provider_combo = QComboBox()
         for pid, pname, _ in PROVIDER_OPTIONS:
             self.provider_combo.addItem(pname, pid)
-        prov_idx = max(0, self.provider_combo.findData(provider))
-        self.provider_combo.setCurrentIndex(prov_idx)
+        self.provider_combo.setCurrentIndex(
+            max(0, self.provider_combo.findData(provider)))
         self.form.addRow(self.provider_label, self.provider_combo)
 
-        # Model
         self.model_label = QLabel()
-        self.model_combo = ThemedComboBox()
+        self.model_combo = QComboBox()
         self.form.addRow(self.model_label, self.model_combo)
 
-        # API Key (per-provider)
         self.api_key_label = QLabel()
+        key_row = QHBoxLayout()
         self.api_key_input = QLineEdit()
         self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.form.addRow(self.api_key_label, self.api_key_input)
+        key_row.addWidget(self.api_key_input, 1)
+        self.api_key_note = QLabel()
+        self.api_key_note.setObjectName("muted")
+        key_row.addWidget(self.api_key_note)
+        self.form.addRow(self.api_key_label, key_row)
 
-        # Provider hint note
         self.provider_note = QLabel()
         self.provider_note.setWordWrap(True)
+        self.provider_note.setObjectName("muted")
         self.form.addRow("", self.provider_note)
 
-        # Audio source (System Loopback + Process Loopback apps/browsers)
         self.device_label = QLabel()
         source_row = QHBoxLayout()
         source_row.setSpacing(6)
-        self.device_combo = ThemedComboBox()
+        self.device_combo = QComboBox()
         source_row.addWidget(self.device_combo, 1)
         self.refresh_btn = QPushButton("🔄")
-        self.refresh_btn.setObjectName("iconBtn")
         self.refresh_btn.setFixedWidth(34)
         self.refresh_btn.clicked.connect(self._populate_devices)
         source_row.addWidget(self.refresh_btn)
         self.form.addRow(self.device_label, source_row)
 
-        self._themed_combos: list[ThemedComboBox] = [
-            self.ui_lang_combo,
-            self.theme_combo,
-            self.provider_combo,
-            self.model_combo,
-            self.device_combo,
-        ]
-
         self.loopback_note = QLabel()
         self.loopback_note.setWordWrap(True)
+        self.loopback_note.setObjectName("muted")
         self.form.addRow("", self.loopback_note)
 
-        # Font size
-        self.font_label = QLabel()
-        self.font_spin = ThemedSpinBox()
-        self.font_spin.setRange(12, 36)
-        self.font_spin.setValue(font_size)
-        self.form.addRow(self.font_label, self.font_spin)
+        self.trans_style_label = QLabel()
+        trans_row = QHBoxLayout()
+        trans_row.setSpacing(6)
+        self.trans_font_spin = QSpinBox()
+        self.trans_font_spin.setRange(8, 36)
+        self.trans_font_spin.setSuffix(" pt")
+        self.trans_font_spin.setValue(trans_font_size)
+        trans_row.addWidget(self.trans_font_spin)
+        self.trans_color_btn = QPushButton()
+        self.trans_color_btn.clicked.connect(self._pick_trans_color)
+        trans_row.addWidget(self.trans_color_btn)
+        self.trans_color_reset_btn = QPushButton()
+        self.trans_color_reset_btn.clicked.connect(self._reset_trans_color)
+        trans_row.addWidget(self.trans_color_reset_btn)
+        trans_row.addStretch()
+        self.form.addRow(self.trans_style_label, trans_row)
 
-        # Glossary
+        self.orig_style_label = QLabel()
+        orig_row = QHBoxLayout()
+        orig_row.setSpacing(6)
+        self.orig_font_spin = QSpinBox()
+        self.orig_font_spin.setRange(8, 36)
+        self.orig_font_spin.setSuffix(" pt")
+        self.orig_font_spin.setValue(orig_font_size)
+        orig_row.addWidget(self.orig_font_spin)
+        self.orig_color_btn = QPushButton()
+        self.orig_color_btn.clicked.connect(self._pick_orig_color)
+        orig_row.addWidget(self.orig_color_btn)
+        self.orig_color_reset_btn = QPushButton()
+        self.orig_color_reset_btn.clicked.connect(self._reset_orig_color)
+        orig_row.addWidget(self.orig_color_reset_btn)
+        orig_row.addStretch()
+        self.form.addRow(self.orig_style_label, orig_row)
+
+        self.theme_label = QLabel()
+        self.theme_combo = QComboBox()
+        for tid in THEME_ORDER:
+            self.theme_combo.addItem(theme_label(get_theme(tid), ui_lang), tid)
+        self.theme_combo.setCurrentIndex(
+            max(0, self.theme_combo.findData(theme_id)))
+        self.form.addRow(self.theme_label, self.theme_combo)
+
+        self.locked_note = QLabel()
+        self.locked_note.setWordWrap(True)
+        self.locked_note.setObjectName("muted")
+        self.form.addRow("", self.locked_note)
+
         self.glossary_label = QLabel()
         self.glossary_input = QPlainTextEdit(glossary)
-        self.glossary_input.setMinimumHeight(64)
-        self.glossary_input.setMaximumHeight(85)
+        self.glossary_input.setMaximumHeight(90)
         self.form.addRow(self.glossary_label, self.glossary_input)
 
-        general_layout.addLayout(self.form)
-        self.tabs.addTab(general_tab, "")
-
-        # --- Tab 2: Usage Dashboard ---
-        usage_tab = QWidget()
-        usage_layout = QVBoxLayout(usage_tab)
-        usage_layout.setSpacing(10)
-
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(8)
-        self._stat_cards: dict[str, QFrame] = {}
-        self._stat_labels: dict[str, tuple[QLabel, QLabel]] = {}
-        for key in ("in", "out", "total", "reqs", "cost"):
-            card = QFrame()
-            card.setObjectName("statCard")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(10, 8, 10, 8)
-            card_layout.setSpacing(2)
-            lbl_title = QLabel()
-            lbl_title.setStyleSheet("font-size: 11px; opacity: 0.8;")
-            lbl_val = QLabel("0")
-            lbl_val.setStyleSheet("font-size: 15px; font-weight: 700;")
-            card_layout.addWidget(lbl_title)
-            card_layout.addWidget(lbl_val)
-            cards_row.addWidget(card)
-            self._stat_cards[key] = card
-            self._stat_labels[key] = (lbl_title, lbl_val)
-        usage_layout.addLayout(cards_row)
-
-        self.usage_table = QTableWidget(0, 8)
-        self._default_table_row_height = self.usage_table.verticalHeader().defaultSectionSize()
-        self.usage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.usage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.usage_table.verticalHeader().setVisible(False)
-        self.usage_table.horizontalHeader().setStretchLastSection(True)
-        self.usage_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.usage_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        usage_layout.addWidget(self.usage_table, 1)
-
-        self.dash_empty_label = QLabel()
-        self.dash_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        usage_layout.addWidget(self.dash_empty_label)
-
-        dash_btn_row = QHBoxLayout()
-        self.dash_currency_label = QLabel()
-        dash_btn_row.addWidget(self.dash_currency_label)
-
-        self.currency_combo = ThemedComboBox()
-        for code, label in SUPPORTED_CURRENCIES:
-            self.currency_combo.addItem(label, code)
-        curr_idx = max(0, self.currency_combo.findData(self._cost_currency))
-        self.currency_combo.setCurrentIndex(curr_idx)
-        self._themed_combos.append(self.currency_combo)
-        dash_btn_row.addWidget(self.currency_combo)
-
-        dash_btn_row.addStretch()
-        self.dash_refresh_btn = QPushButton()
-        self.dash_refresh_btn.setObjectName("cyanBtn")
-        self.dash_refresh_btn.clicked.connect(self._populate_usage_dashboard)
-        dash_btn_row.addWidget(self.dash_refresh_btn)
-
-        self.dash_reset_btn = QPushButton()
-        self.dash_reset_btn.setObjectName("dangerBtn")
-        self.dash_reset_btn.clicked.connect(self._on_reset_usage)
-        dash_btn_row.addWidget(self.dash_reset_btn)
-        usage_layout.addLayout(dash_btn_row)
-
-        self.tabs.addTab(usage_tab, "")
-
+        layout.addLayout(self.form)
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
         )
-        save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
-        if save_btn is not None:
-            save_btn.setObjectName("primaryCtaBtn")
-        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        if cancel_btn is not None:
-            cancel_btn.setObjectName("cancelBtn")
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
         self._populate_models(provider, model)
         self._populate_devices()
-        self._apply_dialog_theme()
         self._apply_labels()
-        self._populate_usage_dashboard()
+        self._refresh_color_buttons()
 
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
-        self.currency_combo.currentIndexChanged.connect(self._on_currency_changed)
 
     def _populate_models(self, provider: str, selected_model: str | None = None) -> None:
         self.model_combo.clear()
@@ -1091,7 +419,6 @@ class SettingsDialog(QDialog):
             if m_id == default_m:
                 selected_row = idx
         self.model_combo.setCurrentIndex(selected_row)
-
         self.api_key_input.setText(self._api_keys.get(provider, ""))
         placeholders = {
             "gemini": "AIza... or AQ....",
@@ -1101,300 +428,137 @@ class SettingsDialog(QDialog):
         self.api_key_input.setPlaceholderText(placeholders.get(provider, ""))
 
     def _populate_devices(self) -> None:
-        current_val = self.device_combo.currentData() if self.device_combo.count() else self._selected_source
-        cur_mode, cur_id, _ = current_val if isinstance(current_val, tuple) else ("device", None, "")
-
+        current_val = (
+            self.device_combo.currentData()
+            if self.device_combo.count() else self._selected_source
+        )
+        cur_mode, cur_id, cur_name = (
+            current_val if isinstance(current_val, tuple) else ("device", None, "")
+        )
         self.device_combo.clear()
         self.device_combo.addItem(tr(self._ui_lang, "device_auto"), ("device", None, ""))
-
         selected_row = 0
         row_idx = 1
-
-        # 1. Running apps & browsers (Windows Process Loopback)
         apps: list[TargetApp] = list_audio_target_apps()
         app_prefix = tr(self._ui_lang, "app_prefix")
         for app in apps:
-            label = f"{app_prefix}{app.display_label}"
-            self.device_combo.addItem(label, ("process", app.pid, app.exe_name))
+            self.device_combo.addItem(
+                f"{app_prefix}{app.display_label}", ("process", app.pid, app.exe_name))
             if cur_mode == "process" and cur_id == app.pid:
                 selected_row = row_idx
             row_idx += 1
-
-        # 2. System output devices (WASAPI Endpoint Loopback)
+        for mode, dev_id, dev_name in list_system_sources():
+            self.device_combo.addItem(f"🔊 {dev_name}", (mode, dev_id, dev_name))
+            if cur_mode == "device" and cur_name == dev_name:
+                selected_row = row_idx
+            row_idx += 1
         devices: list[LoopbackDevice] = list_loopback_devices()
         for dev in devices:
-            label = f"🔊 {dev.name}" + (tr(self._ui_lang, "device_default_tag") if dev.is_default else "")
+            label = f"🔊 {dev.name}" + (
+                tr(self._ui_lang, "device_default_tag") if dev.is_default else ""
+            ) + tr(self._ui_lang, "system_volume_tag")
             self.device_combo.addItem(label, ("device", dev.index, dev.name))
             if cur_mode == "device" and cur_id is not None and dev.index == cur_id:
                 selected_row = row_idx
             row_idx += 1
-
         self.device_combo.setCurrentIndex(selected_row)
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        if self._theme != "neon-noir":
-            super().paintEvent(event)
-            return
-        p = QPainter(self)
-        _paint_neon_noir_chassis(
-            p,
-            self.width(),
-            self.height(),
-            radius=10.0,
-            bracket_len=16.0,
-            margin=3.0,
-            fill_void=True,
-            glass_alpha=248,
-        )
-        p.end()
-
-    def _apply_dialog_theme(self) -> None:
-        is_neon = self._theme == "neon-noir"
-        self.setStyleSheet(_dialog_stylesheet(self._theme))
-        self._neon_header.setVisible(is_neon)
-        self._neon_divider.setVisible(is_neon)
-        if is_neon:
-            self._root_layout.setContentsMargins(14, 12, 14, 14)
-        else:
-            self._root_layout.setContentsMargins(11, 11, 11, 11)
-
-        for combo in self._themed_combos:
-            combo.set_neon_noir(is_neon)
-        self.font_spin.set_neon_noir(is_neon)
-
-        if is_neon:
-            self.form.setVerticalSpacing(6)
-            self.provider_note.setStyleSheet("color: #67e8f9; font-size: 11px;")
-            self.loopback_note.setStyleSheet("color: #fde047; font-size: 11px;")
-            self.dash_empty_label.setStyleSheet("color: #7b93b2; font-size: 12px;")
-
-            card_specs = {
-                "in": ("#00f0ff", "#67e8f9", "rgba(0, 240, 255, 22)"),
-                "out": ("#ff2a85", "#ff7eb6", "rgba(255, 42, 133, 22)"),
-                "total": ("#38bdf8", "#e0f7ff", "rgba(56, 189, 248, 20)"),
-                "reqs": ("#a855f7", "#e9d5ff", "rgba(168, 85, 247, 20)"),
-                "cost": ("#fcee0a", "#fcee0a", "rgba(252, 238, 10, 26)"),
-            }
-            for key, (accent_hex, val_hex, bg_tint) in card_specs.items():
-                card = self._stat_cards[key]
-                lbl_t, lbl_v = self._stat_labels[key]
-                card.setStyleSheet(
-                    f"QFrame#statCard {{"
-                    f"  background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {bg_tint}, stop:1 rgba(10, 15, 28, 238));"
-                    f"  border: 1px solid rgba(0, 240, 255, 52);"
-                    f"  border-top: 2px solid {accent_hex};"
-                    f"  border-radius: 6px;"
-                    f"}}"
-                )
-                lbl_t.setStyleSheet(
-                    "color: #93b4d4; font-size: 11px; font-weight: 600; background: transparent; border: none;"
-                )
-                lbl_v.setStyleSheet(
-                    f"color: {val_hex}; font-family: 'Cascadia Mono', 'Consolas'; "
-                    f"font-size: 15px; font-weight: 700; background: transparent; border: none;"
-                )
-
-            self.usage_table.setAlternatingRowColors(True)
-            self.usage_table.setTextElideMode(Qt.TextElideMode.ElideNone)
-            self.usage_table.verticalHeader().setDefaultSectionSize(34)
-            hh = self.usage_table.horizontalHeader()
-            hh.setStretchLastSection(False)
-            hh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-            hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-            for col, width in {0: 98, 2: 56, 3: 54, 4: 58, 5: 44, 6: 82, 7: 76}.items():
-                self.usage_table.setColumnWidth(col, width)
-        else:
-            self.form.setVerticalSpacing(-1)
-            for key, card in self._stat_cards.items():
-                card.setStyleSheet("")
-                lbl_t, lbl_v = self._stat_labels[key]
-                lbl_t.setStyleSheet("font-size: 11px; opacity: 0.8;")
-                lbl_v.setStyleSheet("font-size: 15px; font-weight: 700;")
-
-            self.usage_table.setAlternatingRowColors(False)
-            self.usage_table.setTextElideMode(Qt.TextElideMode.ElideRight)
-            self.usage_table.verticalHeader().setDefaultSectionSize(self._default_table_row_height)
-            hh = self.usage_table.horizontalHeader()
-            hh.setStretchLastSection(True)
-            hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-            hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-
-            if self._theme == "light":
-                self.provider_note.setStyleSheet("color: #0369a1; font-size: 11px;")
-                self.loopback_note.setStyleSheet("color: #15803d; font-size: 11px;")
-                self.dash_empty_label.setStyleSheet("color: #64748b; font-size: 12px;")
-            else:
-                self.provider_note.setStyleSheet("color: #93c5fd; font-size: 11px;")
-                self.loopback_note.setStyleSheet("color: #86efac; font-size: 11px;")
-                self.dash_empty_label.setStyleSheet("color: #9aa4b8; font-size: 12px;")
-
-        self._populate_usage_dashboard()
-        self.update()
 
     def _apply_labels(self) -> None:
         lang = self._ui_lang
         provider = self.provider_combo.currentData() or "gemini"
         provider_name = PROVIDER_NAME_MAP.get(provider, provider)
-
         self.setWindowTitle(tr(lang, "settings_title"))
-        self._neon_header_title.setText(tr(lang, "settings_title"))
-        self.tabs.setTabText(0, tr(lang, "tab_general"))
-        self.tabs.setTabText(1, tr(lang, "tab_usage"))
-
         self.ui_lang_label.setText(tr(lang, "label_ui_lang"))
-        self.theme_label.setText(tr(lang, "label_theme"))
-        self.theme_combo.setItemText(0, tr(lang, "theme_dark"))
-        self.theme_combo.setItemText(1, tr(lang, "theme_light"))
-        self.theme_combo.setItemText(2, tr(lang, "theme_neon_noir"))
-
+        self.target_lang_label.setText(tr(lang, "label_target_lang"))
+        self.source_auto_label.setText(tr(lang, "source_auto_label"))
         self.provider_label.setText(tr(lang, "label_provider"))
         self.model_label.setText(tr(lang, "label_model"))
         self.api_key_label.setText(tr(lang, "label_api_key", provider=provider_name))
+        self.api_key_note.setText(tr(lang, "api_key_local_note"))
         self.device_label.setText(tr(lang, "label_audio_source"))
         self.refresh_btn.setToolTip(tr(lang, "refresh_sources_tooltip"))
-        self.loopback_note.setText(tr(lang, "process_loopback_note"))
-        self.font_label.setText(tr(lang, "label_font_size"))
+        note_key = {
+            "linux": "platform_note_linux",
+            "macos": "platform_note_macos",
+        }.get(current_os(), "process_loopback_note")
+        self.loopback_note.setText(tr(lang, note_key))
+        self.trans_style_label.setText(tr(lang, "label_trans_style"))
+        self.orig_style_label.setText(tr(lang, "label_orig_style"))
+        self.trans_color_reset_btn.setText(tr(lang, "color_reset_btn"))
+        self.orig_color_reset_btn.setText(tr(lang, "color_reset_btn"))
+        self.theme_label.setText(tr(lang, "label_theme"))
+        for i in range(self.theme_combo.count()):
+            tid = self.theme_combo.itemData(i)
+            self.theme_combo.setItemText(i, theme_label(get_theme(tid), lang))
+        self.locked_note.setText(tr(lang, "theme_live_note"))
         self.glossary_label.setText(tr(lang, "label_glossary"))
         self.glossary_input.setPlaceholderText(tr(lang, "glossary_placeholder"))
-
         note_key = {
             "gemini": "gemini_asr_note",
             "openai": "openai_asr_note",
             "anthropic": "claude_asr_note",
         }.get(provider, "gemini_asr_note")
         self.provider_note.setText(tr(lang, note_key))
+        self._refresh_color_buttons()
 
-        # Usage dashboard labels
-        self._stat_labels["in"][0].setText(tr(lang, "dash_total_in"))
-        self._stat_labels["out"][0].setText(tr(lang, "dash_total_out"))
-        self._stat_labels["total"][0].setText(tr(lang, "dash_total_tokens"))
-        self._stat_labels["reqs"][0].setText(tr(lang, "dash_total_reqs"))
-        self._stat_labels["cost"][0].setText(tr(lang, "dash_total_cost"))
-        self.usage_table.setHorizontalHeaderLabels(
-            [
-                tr(lang, "dash_col_provider"),
-                tr(lang, "dash_col_model"),
-                tr(lang, "dash_col_in"),
-                tr(lang, "dash_col_out"),
-                tr(lang, "dash_col_total"),
-                tr(lang, "dash_col_reqs"),
-                tr(lang, "dash_col_cost", currency=self._cost_currency),
-                tr(lang, "dash_col_last"),
-            ]
-        )
-        self.dash_currency_label.setText(tr(lang, "dash_currency_label"))
-        self.dash_empty_label.setText(tr(lang, "dash_empty"))
-        self.dash_refresh_btn.setText(tr(lang, "dash_refresh"))
-        self.dash_reset_btn.setText(tr(lang, "dash_reset"))
+    def _active_theme(self) -> Theme:
+        return get_theme(self.theme_combo.currentData() or DEFAULT_THEME)
 
-    def _populate_usage_dashboard(self) -> None:
-        if self._usage_tracker is None:
-            rows = []
-            totals = {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "requests": 0,
-                "est_cost_usd": 0.0,
-                "est_cost_twd": 0.0,
-                "est_cost_eur": 0.0,
-            }
-        else:
-            self._usage_tracker.load()
-            rows = self._usage_tracker.get_all()
-            totals = self._usage_tracker.get_totals()
+    def _effective_trans_color(self) -> str:
+        return self._trans_color_override or self._active_theme().trans_color
 
-        cost_key = f"est_cost_{self._cost_currency.lower()}"
-        total_cost_tooltip = tr(
-            self._ui_lang,
-            "dash_cost_tooltip",
-            twd=format_currency(totals["est_cost_twd"], "TWD"),
-            usd=format_currency(totals["est_cost_usd"], "USD"),
-            eur=format_currency(totals["est_cost_eur"], "EUR"),
+    def _effective_orig_color(self) -> str:
+        return self._orig_color_override or self._active_theme().orig_color
+
+    @staticmethod
+    def _style_color_btn(btn: QPushButton, color_hex: str, label: str) -> None:
+        c = QColor(color_hex)
+        lum = (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) if c.isValid() else 128
+        fg = "#111111" if lum > 150 else "#ffffff"
+        btn.setText(f"{label} {color_hex}")
+        btn.setStyleSheet(
+            f"background-color: {color_hex}; color: {fg};"
+            " border: 1.5px solid #444; border-radius: 6px; padding: 5px 10px; font-weight: 700;"
         )
 
-        self._stat_labels["in"][1].setText(f"{totals['input_tokens']:,}")
-        self._stat_labels["out"][1].setText(f"{totals['output_tokens']:,}")
-        self._stat_labels["total"][1].setText(f"{totals['total_tokens']:,}")
-        self._stat_labels["reqs"][1].setText(f"{totals['requests']:,}")
-        self._stat_labels["cost"][1].setText(format_currency(totals[cost_key], self._cost_currency))
-        self._stat_cards["cost"].setToolTip(total_cost_tooltip)
+    def _refresh_color_buttons(self) -> None:
+        lbl = tr(self._ui_lang, "color_pick_btn")
+        self._style_color_btn(self.trans_color_btn, self._effective_trans_color(), lbl)
+        self._style_color_btn(self.orig_color_btn, self._effective_orig_color(), lbl)
 
-        self.usage_table.setRowCount(len(rows))
-        self.dash_empty_label.setVisible(len(rows) == 0)
-
-        is_neon = self._theme == "neon-noir"
-        mono_font = QFont("Consolas", 9)
-        mono_font.setPixelSize(11)
-        prov_font = QFont("Microsoft JhengHei UI", 9)
-        prov_font.setPixelSize(11)
-        time_font = QFont("Consolas", 9)
-        time_font.setPixelSize(10)
-
-        for r_idx, row in enumerate(rows):
-            prov_display = PROVIDER_NAME_MAP.get(row["provider"], row["provider"])
-            vals = [
-                prov_display,
-                row["model"],
-                f"{row['input_tokens']:,}",
-                f"{row['output_tokens']:,}",
-                f"{row['total_tokens']:,}",
-                f"{row['requests']:,}",
-                format_currency(row[cost_key], self._cost_currency),
-                row["last_used"],
-            ]
-            row_cost_tooltip = tr(
-                self._ui_lang,
-                "dash_cost_tooltip",
-                twd=format_currency(row["est_cost_twd"], "TWD"),
-                usd=format_currency(row["est_cost_usd"], "USD"),
-                eur=format_currency(row["est_cost_eur"], "EUR"),
-            )
-            for c_idx, val in enumerate(vals):
-                item = QTableWidgetItem(val)
-                if c_idx == 6:
-                    item.setToolTip(row_cost_tooltip)
-                if c_idx in (2, 3, 4, 5, 6):
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if is_neon:
-                    if c_idx in (1, 2, 3, 4, 5, 6):
-                        item.setFont(mono_font)
-                    elif c_idx == 7:
-                        item.setFont(time_font)
-                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
-                    else:
-                        item.setFont(prov_font)
-                    if r_idx == 0:
-                        item.setBackground(QColor(0, 240, 255, 24))
-                    neon_col_colors = {
-                        0: "#e0f7ff",
-                        1: "#67e8f9",
-                        2: "#a5f3fc",
-                        3: "#ff9ac4",
-                        4: "#e6f7ff",
-                        5: "#d8b4fe",
-                        6: "#fcee0a" if r_idx == 0 else "#fde047",
-                        7: "#8ca6c4",
-                    }
-                    item.setForeground(QColor(neon_col_colors[c_idx]))
-                self.usage_table.setItem(r_idx, c_idx, item)
-
-    def _on_reset_usage(self) -> None:
-        if self._usage_tracker is None:
-            return
-        reply = QMessageBox.question(
-            self,
-            tr(self._ui_lang, "dash_reset_confirm_title"),
-            tr(self._ui_lang, "dash_reset_confirm_msg"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+    def _pick_trans_color(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self._effective_trans_color()), self,
+            tr(self._ui_lang, "color_dialog_trans"),
         )
-        if reply == QMessageBox.StandardButton.Yes:
-            self._usage_tracker.reset()
-            self._populate_usage_dashboard()
+        if chosen.isValid():
+            self._trans_color_override = chosen.name()
+            self._refresh_color_buttons()
+
+    def _reset_trans_color(self) -> None:
+        self._trans_color_override = ""
+        self._refresh_color_buttons()
+
+    def _pick_orig_color(self) -> None:
+        chosen = QColorDialog.getColor(
+            QColor(self._effective_orig_color()), self,
+            tr(self._ui_lang, "color_dialog_orig"),
+        )
+        if chosen.isValid():
+            self._orig_color_override = chosen.name()
+            self._refresh_color_buttons()
+
+    def _reset_orig_color(self) -> None:
+        self._orig_color_override = ""
+        self._refresh_color_buttons()
+
+    def get_trans_color_override(self) -> str:
+        return self._trans_color_override
+
+    def get_orig_color_override(self) -> str:
+        return self._orig_color_override
 
     def _on_provider_changed(self) -> None:
-        # Save currently typed key before switching provider view
         self._api_keys[self._current_provider] = self.api_key_input.text().strip()
         new_provider = self.provider_combo.currentData() or "gemini"
         self._current_provider = new_provider
@@ -1405,16 +569,11 @@ class SettingsDialog(QDialog):
         self._ui_lang = self.ui_lang_combo.currentData() or "en"
         self._populate_devices()
         self._apply_labels()
-        self._populate_usage_dashboard()
 
     def _on_theme_changed(self) -> None:
-        self._theme = self.theme_combo.currentData() or DEFAULT_THEME
-        self._apply_dialog_theme()
-
-    def _on_currency_changed(self) -> None:
-        self._cost_currency = self.currency_combo.currentData() or DEFAULT_CURRENCY
-        self._apply_labels()
-        self._populate_usage_dashboard()
+        theme_id = self.theme_combo.currentData() or DEFAULT_THEME
+        self.setStyleSheet(build_dialog_stylesheet(get_theme(theme_id)))
+        self._refresh_color_buttons()
 
     def _on_accept(self) -> None:
         self._api_keys[self._current_provider] = self.api_key_input.text().strip()
@@ -1424,409 +583,877 @@ class SettingsDialog(QDialog):
         return dict(self._api_keys)
 
 
+class TokenDashboardDialog(QDialog):
+    """Token usage dashboard (preview 4): counts only, never money."""
+
+    def __init__(self, parent: QWidget, *, lang: str, theme: Theme,
+                 aggregate: dict) -> None:
+        super().__init__(parent)
+        flags = (
+            self.windowFlags()
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        if getattr(parent, "_pinned", False):
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setMinimumWidth(620)
+        self.setStyleSheet(build_dialog_stylesheet(theme))
+        self.setWindowTitle(tr(lang, "token_title"))
+
+        layout = QVBoxLayout(self)
+        title = QLabel(tr(lang, "token_title"))
+        title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        layout.addWidget(title)
+        subtitle = QLabel(
+            f"{tr(lang, 'token_subtitle')} · {tr(lang, 'token_file_note')}")
+        subtitle.setObjectName("muted")
+        layout.addWidget(subtitle)
+
+        cards = QHBoxLayout()
+        for key in ("session", "today", "total"):
+            bucket = aggregate.get(key, {})
+            card = QFrame()
+            card.setObjectName("card")
+            card_layout = QVBoxLayout(card)
+            label = QLabel(tr(lang, f"token_{key}"))
+            label.setObjectName("muted")
+            card_layout.addWidget(label)
+            value = QLabel(
+                f"in {int(bucket.get('input_tokens') or 0):,} · "
+                f"out {int(bucket.get('output_tokens') or 0):,}")
+            value.setStyleSheet("font-size: 17px; font-weight: 700;")
+            card_layout.addWidget(value)
+            calls = QLabel(tr(lang, "token_calls",
+                              n=f"{int(bucket.get('calls') or 0):,}"))
+            card_layout.addWidget(calls)
+            cards.addWidget(card, 1)
+        layout.addLayout(cards)
+
+        if not aggregate.get("total", {}).get("calls"):
+            empty = QLabel(tr(lang, "token_empty"))
+            empty.setObjectName("muted")
+            layout.addWidget(empty)
+
+        feature_names = {
+            "transcript": tr(lang, "feat_transcript"),
+            "translation": tr(lang, "feat_translation"),
+            "minutes": tr(lang, "minutes_title"),
+        }
+        self._add_section(layout, lang, theme, "token_by_feature",
+                          aggregate.get("by_feature", {}), feature_names)
+        self._add_section(layout, lang, theme, "token_by_model",
+                          aggregate.get("by_model", {}), {})
+
+        if aggregate.get("has_estimated"):
+            note = QLabel(tr(lang, "token_estimated_note"))
+            note.setWordWrap(True)
+            note.setObjectName("muted")
+            layout.addWidget(note)
+        no_money = QLabel(tr(lang, "token_no_money"))
+        no_money.setWordWrap(True)
+        no_money.setObjectName("muted")
+        layout.addWidget(no_money)
+
+        close_btn = QPushButton(tr(lang, "close_plain"))
+        close_btn.setObjectName("primary")
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignRight)
+
+    @staticmethod
+    def _add_section(layout, lang, theme, title_key, buckets, names) -> None:
+        if not buckets:
+            return
+        heading = QLabel(tr(lang, title_key))
+        heading.setObjectName("accent")
+        layout.addWidget(heading)
+        max_calls = max(
+            (int(b.get("calls") or 0) for b in buckets.values()), default=0) or 1
+        for name, bucket in sorted(
+                buckets.items(), key=lambda kv: -int(kv[1].get("calls") or 0)):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(names.get(name, name)))
+            row.addStretch()
+            row.addWidget(QLabel(
+                f"in {int(bucket.get('input_tokens') or 0):,} / "
+                f"out {int(bucket.get('output_tokens') or 0):,} · "
+                + tr(lang, "token_calls",
+                     n=f"{int(bucket.get('calls') or 0):,}")))
+            layout.addLayout(row)
+            bar = QProgressBar()
+            bar.setRange(0, max_calls)
+            bar.setValue(int(bucket.get("calls") or 0))
+            bar.setTextVisible(False)
+            layout.addWidget(bar)
+
+
 class SubtitleOverlayWindow(QWidget):
-    """Frameless, draggable, always-on-top live subtitle window with transcript export & i18n."""
+    """Setup cards -> in-call mini window -> results, one themed window."""
 
     sig_original = Signal(str)
     sig_translated = Signal(str)
     sig_turn_complete = Signal()
     sig_status = Signal(str)
     sig_error = Signal(str)
+    sig_silence_warning = Signal()
+    sig_level = Signal(float, int, str)
     sig_usage = Signal(int, int, int)
+    sig_session_finalized = Signal(object)
+
+    PAGE_SETUP, PAGE_MINI, PAGE_RESULTS = 0, 1, 2
+    _RESIZE_MARGIN = 6
+    _SENTENCE_ENDINGS = ("。", "！", "？", ".", "!", "?", "…")
 
     def __init__(self) -> None:
         super().__init__()
         load_dotenv(ENV_PATH)
 
-        valid_ui_langs = {code for code, _ in UI_LANGUAGES}
         self.ui_lang: str = os.getenv("UI_LANGUAGE", "zh-TW").strip()
-        if self.ui_lang not in valid_ui_langs:
+        if self.ui_lang not in {"en", "zh-TW"}:
             self.ui_lang = "en"
-
-        self.theme: str = os.getenv("UI_THEME", DEFAULT_THEME).strip().lower()
-        if self.theme not in VALID_THEMES:
-            self.theme = DEFAULT_THEME
-
-        self.cost_currency: str = os.getenv("COST_CURRENCY", DEFAULT_CURRENCY).strip().upper()
-        if self.cost_currency not in VALID_CURRENCIES:
-            self.cost_currency = DEFAULT_CURRENCY
-
         self.provider: str = os.getenv("AI_PROVIDER", "gemini").strip().lower()
         if self.provider not in PROVIDER_ENV_MAP:
             self.provider = "gemini"
-
         self.api_keys: dict[str, str] = {
-            pid: os.getenv(env_var, "").strip() for pid, _, env_var in PROVIDER_OPTIONS
+            pid: os.getenv(env_var, "").strip()
+            for pid, _, env_var in PROVIDER_OPTIONS
         }
-        self.model: str = DEFAULT_MODEL_BY_PROVIDER[self.provider]
+        saved_model = os.getenv("AI_MODEL", "").strip()
+        valid_models = {m_id for m_id, _ in PROVIDER_MODELS.get(self.provider, [])}
+        self.model: str = (
+            saved_model if saved_model in valid_models
+            else DEFAULT_MODEL_BY_PROVIDER[self.provider]
+        )
+        self.theme_id: str = get_theme(os.getenv("UI_THEME", DEFAULT_THEME)).id
+        self.target_lang_code: str = os.getenv(
+            "TARGET_LANGUAGE_CODE", "zh-TW").strip() or "zh-TW"
         self.glossary: str = ""
         self.device_index: int | None = None
+        self.device_name: str = ""
         self.target_pid: int | None = None
         self.target_app_name: str = ""
-        self.font_size: int = 18
 
-        self.usage_tracker = UsageTracker(USAGE_STATS_PATH)
-        self._session_in_tokens: int = 0
-        self._session_out_tokens: int = 0
-        self._session_requests: int = 0
+        def _env_int(name: str, default: int) -> int:
+            try:
+                return max(8, min(36, int(os.getenv(name, str(default)).strip())))
+            except Exception:
+                return default
+
+        self.trans_font_size: int = _env_int("TRANS_FONT_SIZE", 12)
+        self.orig_font_size: int = _env_int("ORIG_FONT_SIZE", 12)
+        self.font_size: int = self.trans_font_size
+        self.trans_color_override: str = os.getenv("TRANS_COLOR", "").strip()
+        self.orig_color_override: str = os.getenv("ORIG_COLOR", "").strip()
+
+        self.selected_package_id: int = 5  # previous default behaviour
+        # Unlocked by default so Alt+Tab switches windows cleanly across all 3 pages.
+        self._pinned = False
+
+        self.usage = UsageStats(USAGE_STATS_PATH)
+        self._session_id = ""
+        self._last_session_id = ""
+        self._turn_had_real_usage = False
 
         self._translator = None
+        self._record_capturer = None
+        self._recorder: DualTrackRecorder | None = None
+        self._mic = None
+        self._session_dir: Path | None = None
+        self._active_package = None
+        self._last_package = None
+        self._last_outputs = None
         self._is_running = False
-        self._drag_pos = None
+        self._paused = False
+        self._started_monotonic: float | None = None
+        self._elapsed_accum: float = 0.0
+        self._drag_pos: QPoint | None = None
+        self._resize_edges: str = ""
+        self._resize_origin_pos: QPoint | None = None
+        self._resize_origin_geom: QRect | None = None
 
         self._current_orig_buf = ""
         self._current_trans_buf = ""
-        self._segment_start_time: float | None = None
-        self._history_html: list[str] = []
+        self._turn_started_at: float | None = None
+        self._last_text_at: float | None = None
         self._transcript_entries: list[dict] = []
         self._session_start_time: datetime | None = None
         self._autosave_path: Path | None = None
 
-        self._segment_timer = QTimer(self)
-        self._segment_timer.setInterval(500)
-        self._segment_timer.timeout.connect(self._check_segment_timeout)
-        self._segment_timer.start()
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._tick_timer)
 
         self._init_ui()
         self._connect_signals()
         self._apply_theme()
         self._apply_ui_language()
+        self._show_page(self.PAGE_SETUP)
 
     @property
     def api_key(self) -> str:
         return self.api_keys.get(self.provider, "")
 
+    @property
+    def theme(self) -> Theme:
+        return get_theme(self.theme_id)
+
+    @property
+    def effective_trans_color(self) -> str:
+        return self.trans_color_override or self.theme.trans_color
+
+    @property
+    def effective_orig_color(self) -> str:
+        return self.orig_color_override or self.theme.orig_color
+
+    # ------------------------------------------------------------------ UI
     def _init_ui(self) -> None:
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Window
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(920, 250)
+        self.setMouseTracking(True)
+        self.setMinimumSize(520, 260)
+        self.resize(1180, 640)
+        self._window_ctrl_btns: list[tuple[QPushButton, str]] = []
+        self._max_btns: list[QPushButton] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-
-        self.container = ThemedContainerWidget()
+        self.container = QWidget()
         self.container.setObjectName("container")
+        self.container.setMouseTracking(True)
         outer.addWidget(self.container)
+        container_layout = QVBoxLayout(self.container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
 
-        main_layout = QVBoxLayout(self.container)
-        main_layout.setContentsMargins(14, 10, 14, 8)
-        main_layout.setSpacing(6)
+        self.pages = QStackedWidget()
+        self.pages.setMouseTracking(True)
+        container_layout.addWidget(self.pages)
+        self.pages.addWidget(self._build_setup_page())
+        self.pages.addWidget(self._build_mini_page())
+        self.pages.addWidget(self._build_results_page())
 
-        # Top control bar
-        top_bar = QHBoxLayout()
-        top_bar.setSpacing(6)
+        # Ensure buttons/controls always show a crisp arrow cursor rather than
+        # inheriting a frameless edge-resize cursor when near the window border.
+        for widget in (*self.findChildren(QPushButton), *self.findChildren(QComboBox)):
+            widget.setCursor(Qt.CursorShape.ArrowCursor)
+        self.container.installEventFilter(self)
 
-        self.live_dot = QLabel("●")
-        self.live_dot.setStyleSheet(
-            "color: #00f0ff; font-size: 10px; background: transparent; border: none;"
-        )
-        self.live_dot.setVisible(False)
-        top_bar.addWidget(self.live_dot)
+    def _window_buttons(self, layout: QHBoxLayout, *, close_to_setup: bool = False) -> None:
+        close_slot = self._close_subpage_to_setup if close_to_setup else self.close
+        close_tip = "close_to_setup_tooltip" if close_to_setup else "close_tooltip"
+        for text, slot, tip_key, is_max, obj_name in (
+            ("—", self.showMinimized, "min_tooltip", False, "winctrl"),
+            ("□", self._toggle_maximize, "max_tooltip", True, "winctrl"),
+            ("✕", close_slot, close_tip, False, "winctrl_close"),
+        ):
+            btn = QPushButton(text)
+            btn.setObjectName(obj_name)
+            btn.setFixedSize(32, 28)
+            btn.setToolTip(tr(self.ui_lang, tip_key))
+            btn.clicked.connect(slot)
+            self._window_ctrl_btns.append((btn, tip_key))
+            if is_max:
+                self._max_btns.append(btn)
+            layout.addWidget(btn)
 
-        self.title_label = QLabel()
-        top_bar.addWidget(self.title_label)
+    def _close_subpage_to_setup(self) -> None:
+        """Close the translation or results panel and return to the main setup page."""
+        if self.pages.currentIndex() == self.PAGE_MINI and self._is_running:
+            self._stop_translation(finalize=False)
+        self._show_page(self.PAGE_SETUP)
 
-        self.lang_combo = ThemedComboBox()
+    def _build_setup_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(14)
+
+        header = QHBoxLayout()
+        titles = QVBoxLayout()
+        self.setup_title = QLabel()
+        self.setup_title.setStyleSheet("font-size: 28px; font-weight: 800;")
+        titles.addWidget(self.setup_title)
+        self.setup_subtitle = QLabel()
+        self.setup_subtitle.setObjectName("muted")
+        self.setup_subtitle.setWordWrap(True)
+        titles.addWidget(self.setup_subtitle)
+        header.addLayout(titles, 1)
+        self.settings_btn = QPushButton()
+        header.addWidget(self.settings_btn)
+        self.token_btn = QPushButton()
+        header.addWidget(self.token_btn)
+        self.theme_combo = QComboBox()
+        for tid in THEME_ORDER:
+            self.theme_combo.addItem(tid, tid)
+        self.theme_combo.setCurrentIndex(
+            max(0, self.theme_combo.findData(self.theme_id)))
+        header.addWidget(self.theme_combo)
+        self._window_buttons(header)
+        layout.addLayout(header)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        self.package_cards: dict[int, PackageCard] = {}
+        for pid in (1, 2, 3, 4, 5):
+            card = PackageCard(pid)
+            card.clicked.connect(self._select_package)
+            self.package_cards[pid] = card
+            cards.addWidget(card, 1)
+        layout.addLayout(cards, 1)
+
+        warn = QFrame()
+        warn.setObjectName("warnbar")
+        warn_layout = QVBoxLayout(warn)
+        self.minutes_notice = QLabel()
+        self.minutes_notice.setObjectName("warn")
+        self.minutes_notice.setWordWrap(True)
+        warn_layout.addWidget(self.minutes_notice)
+        layout.addWidget(warn)
+
+        bottom = QFrame()
+        bottom.setObjectName("card")
+        bottom_layout = QHBoxLayout(bottom)
+        bottom_layout.setContentsMargins(18, 14, 18, 14)
+        source_box = QVBoxLayout()
+        self.source_label = QLabel()
+        self.source_label.setObjectName("muted")
+        source_box.addWidget(self.source_label)
+        self.source_value = QLabel()
+        self.source_value.setStyleSheet("font-size: 15px; font-weight: 700;")
+        self.source_value.setWordWrap(True)
+        source_box.addWidget(self.source_value)
+        self.privacy_note = QLabel()
+        self.privacy_note.setObjectName("muted")
+        self.privacy_note.setWordWrap(True)
+        source_box.addWidget(self.privacy_note)
+        bottom_layout.addLayout(source_box, 2)
+
+        target_box = QVBoxLayout()
+        self.target_lang_label = QLabel()
+        self.target_lang_label.setObjectName("muted")
+        target_box.addWidget(self.target_lang_label)
+        self.lang_combo = QComboBox()
         for label, prompt_name, lang_code in LANGUAGE_OPTIONS:
             self.lang_combo.addItem(label, (prompt_name, lang_code))
-        top_bar.addWidget(self.lang_combo)
+        idx = next(
+            (i for i, (_, _, c) in enumerate(LANGUAGE_OPTIONS)
+             if c == self.target_lang_code), 0)
+        self.lang_combo.setCurrentIndex(idx)
+        target_box.addWidget(self.lang_combo)
+        target_box.addStretch()
+        bottom_layout.addLayout(target_box, 1)
 
-        self.toggle_btn = QPushButton()
-        self.toggle_btn.setStyleSheet(
-            "background-color: #1f8b4c; color: white; border: none; font-weight: 600;"
-        )
-        top_bar.addWidget(self.toggle_btn)
+        platform_box = QVBoxLayout()
+        self.platform_label = QLabel()
+        self.platform_label.setObjectName("muted")
+        platform_box.addWidget(self.platform_label)
+        self.platform_value = QLabel()
+        self.platform_value.setWordWrap(True)
+        platform_box.addWidget(self.platform_value)
+        platform_box.addStretch()
+        bottom_layout.addLayout(platform_box, 1)
 
-        self.token_badge = QLabel()
-        top_bar.addWidget(self.token_badge)
+        self.start_btn = QPushButton()
+        self.start_btn.setObjectName("primary")
+        self.start_btn.setMinimumSize(150, 52)
+        bottom_layout.addWidget(self.start_btn)
+        layout.addWidget(bottom)
 
-        top_bar.addStretch()
+        setup_footer = QHBoxLayout()
+        self.setup_status = QLabel()
+        self.setup_status.setObjectName("muted")
+        setup_footer.addWidget(self.setup_status, 1)
+        setup_grip = QSizeGrip(self.container)
+        setup_grip.setFixedSize(16, 16)
+        setup_footer.addWidget(setup_grip)
+        layout.addLayout(setup_footer)
+        return page
 
-        self.export_btn = QPushButton()
-        top_bar.addWidget(self.export_btn)
+    def _build_mini_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 14, 18, 12)
+        layout.setSpacing(10)
 
-        self.clear_btn = QPushButton()
-        top_bar.addWidget(self.clear_btn)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        self.mini_dot = QLabel("●")
+        top.addWidget(self.mini_dot)
+        self.mini_state = QLabel()
+        top.addWidget(self.mini_state)
+        self.mini_elapsed = QLabel("00:00")
+        top.addWidget(self.mini_elapsed)
+        self.mini_badge = QLabel()
+        top.addWidget(self.mini_badge)
+        top.addStretch()
+        self.mini_settings_btn = QPushButton()
+        top.addWidget(self.mini_settings_btn)
+        self.mini_token_btn = QPushButton()
+        top.addWidget(self.mini_token_btn)
+        self.pin_btn = QPushButton()
+        top.addWidget(self.pin_btn)
+        self.pause_btn = QPushButton()
+        self.pause_btn.setObjectName("pause")
+        top.addWidget(self.pause_btn)
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("stop")
+        top.addWidget(self.stop_btn)
+        self._window_buttons(top, close_to_setup=True)
+        layout.addLayout(top)
 
-        self.settings_btn = QPushButton()
-        self.settings_btn.setObjectName("settingsBtn")
-        top_bar.addWidget(self.settings_btn)
+        self.usage_bar = QFrame()
+        self.usage_bar.setObjectName("card")
+        usage_layout = QHBoxLayout(self.usage_bar)
+        usage_layout.setContentsMargins(14, 6, 14, 6)
+        self.usage_label = QLabel()
+        self.usage_label.setObjectName("accent")
+        usage_layout.addWidget(self.usage_label)
+        self.usage_line = QLabel()
+        self.usage_line.setStyleSheet("font-weight: 700;")
+        usage_layout.addWidget(self.usage_line)
+        usage_layout.addStretch()
+        self.usage_hint = QLabel()
+        self.usage_hint.setObjectName("muted")
+        usage_layout.addWidget(self.usage_hint)
+        layout.addWidget(self.usage_bar)
 
-        self.min_btn = QPushButton("—")
-        self.min_btn.setObjectName("winBtn")
-        self.min_btn.setFixedWidth(28)
-        top_bar.addWidget(self.min_btn)
-
-        self.max_btn = QPushButton("□")
-        self.max_btn.setObjectName("winBtn")
-        self.max_btn.setFixedWidth(28)
-        top_bar.addWidget(self.max_btn)
-
-        self.close_btn = QPushButton("✕")
-        self.close_btn.setObjectName("closeBtn")
-        self.close_btn.setFixedWidth(28)
-        top_bar.addWidget(self.close_btn)
-
-        main_layout.addLayout(top_bar)
-
-        self.top_divider = NeonDividerWidget(reverse=False)
-        self.top_divider.setVisible(False)
-        main_layout.addWidget(self.top_divider)
-
-        # Subtitle display area
         self.subtitle_view = QTextEdit()
         self.subtitle_view.setReadOnly(True)
+        self.subtitle_view.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self.subtitle_view.setFrameShape(QTextEdit.Shape.NoFrame)
-        self.subtitle_view.setStyleSheet(
-            """
-            QTextEdit {
-                background-color: transparent;
-                color: #ffffff;
-                selection-background-color: #3a7afe;
-            }
-            """
-        )
-        self.subtitle_view.setFont(QFont("Microsoft JhengHei UI", self.font_size))
-        main_layout.addWidget(self.subtitle_view)
+        layout.addWidget(self.subtitle_view, 1)
 
-        self.bottom_divider = NeonDividerWidget(reverse=True)
-        self.bottom_divider.setVisible(False)
-        main_layout.addWidget(self.bottom_divider)
+        self.record_only_box = QWidget()
+        record_layout = QVBoxLayout(self.record_only_box)
+        self.record_only_body = QLabel()
+        self.record_only_body.setWordWrap(True)
+        self.record_only_body.setStyleSheet("font-size: 20px; font-weight: 700;")
+        record_layout.addWidget(self.record_only_body)
+        self.record_only_hint = QLabel()
+        self.record_only_hint.setObjectName("muted")
+        record_layout.addWidget(self.record_only_hint)
+        record_layout.addStretch()
+        layout.addWidget(self.record_only_box, 1)
 
-        # Bottom status + resize grip
-        bottom_bar = QHBoxLayout()
-        self.status_dot = QLabel("◈")
-        self.status_dot.setStyleSheet(
-            "color: #00f0ff; font-size: 11px; background: transparent; border: none;"
-        )
-        self.status_dot.setVisible(False)
-        bottom_bar.addWidget(self.status_dot)
-
+        bottom = QHBoxLayout()
         self.status_label = QLabel()
-        self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
-        bottom_bar.addWidget(self.status_label)
-        bottom_bar.addStretch()
+        self.status_label.setObjectName("muted")
+        bottom.addWidget(self.status_label)
+        # Capture diagnostics: actual PID + live RMS meter (v1.5.4).
+        self.level_label = QLabel()
+        self.level_label.setObjectName("muted")
+        bottom.addWidget(self.level_label)
+        bottom.addStretch()
+        self.change_pkg_hint = QLabel()
+        self.change_pkg_hint.setObjectName("muted")
+        bottom.addWidget(self.change_pkg_hint)
+        grip = QSizeGrip(self.container)
+        grip.setFixedSize(14, 14)
+        bottom.addWidget(grip)
+        layout.addLayout(bottom)
+        return page
 
-        self.hud_tag = QLabel("NEON NOIR · LIVE STREAM 16kHz")
-        self.hud_tag.setStyleSheet(
-            "color: rgba(0, 240, 255, 145); font-family: 'Cascadia Mono', 'Consolas'; "
-            "font-size: 10px; font-weight: 600; letter-spacing: 0.8px; "
-            "background: transparent; border: none;"
-        )
-        self.hud_tag.setVisible(False)
-        bottom_bar.addWidget(self.hud_tag)
+    def _build_results_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(14)
 
-        self.grip = ThemedSizeGrip(self.container)
-        bottom_bar.addWidget(self.grip)
-        main_layout.addLayout(bottom_bar)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.results_home_btn = QPushButton("←")
+        self.results_home_btn.setFixedSize(34, 30)
+        header.addWidget(self.results_home_btn)
+        self.results_title = QLabel()
+        self.results_title.setStyleSheet("font-size: 24px; font-weight: 800;")
+        header.addWidget(self.results_title, 1)
+        self.results_settings_btn = QPushButton()
+        header.addWidget(self.results_settings_btn)
+        self.results_token_btn = QPushButton()
+        header.addWidget(self.results_token_btn)
+        self._window_buttons(header, close_to_setup=True)
+        layout.addLayout(header)
 
-    def _apply_toggle_button_style(self) -> None:
-        if self.theme == "neon-noir":
-            if self._is_running:
-                self.toggle_btn.setStyleSheet(
-                    "background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-                    "stop:0 #ff2a85, stop:1 #d6186b); "
-                    "color: #ffffff; border: 1px solid #ff75b5; border-radius: 5px; "
-                    "padding: 3px 10px; font-weight: 700;"
-                )
-            else:
-                self.toggle_btn.setStyleSheet(
-                    "background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-                    "stop:0 #00f0ff, stop:1 #00d4aa); "
-                    "color: #040912; border: 1px solid #7df9ff; border-radius: 5px; "
-                    "padding: 3px 10px; font-weight: 800;"
-                )
-        elif self._is_running:
-            self.toggle_btn.setStyleSheet(
-                "background-color: #c93b3b; color: white; border: none; font-weight: 600;"
-            )
-        else:
-            self.toggle_btn.setStyleSheet(
-                "background-color: #1f8b4c; color: white; border: none; font-weight: 600;"
-            )
+        columns = QHBoxLayout()
+        columns.setSpacing(14)
 
-    def _apply_theme(self) -> None:
-        is_neon = self.theme == "neon-noir"
-        self.container.set_neon_noir(is_neon)
-        self.lang_combo.set_neon_noir(is_neon)
-        self.grip.set_neon_noir(is_neon)
-        self.live_dot.setVisible(is_neon)
-        self.top_divider.setVisible(is_neon)
-        self.bottom_divider.setVisible(is_neon)
-        self.status_dot.setVisible(is_neon)
-        self.hud_tag.setVisible(is_neon)
+        left = QFrame()
+        left.setObjectName("card")
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(18, 14, 18, 14)
+        self.results_transcript_title = QLabel()
+        self.results_transcript_title.setStyleSheet(
+            "font-size: 18px; font-weight: 700;")
+        left_layout.addWidget(self.results_transcript_title)
+        self.results_hint = QLabel()
+        self.results_hint.setObjectName("muted")
+        left_layout.addWidget(self.results_hint)
+        self.results_view = QTextEdit()
+        self.results_view.setReadOnly(True)
+        self.results_view.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        self.results_view.setFrameShape(QTextEdit.Shape.NoFrame)
+        left_layout.addWidget(self.results_view, 1)
+        columns.addWidget(left, 1)
 
-        self.container.setStyleSheet(_overlay_stylesheet(self.theme))
-        self._apply_toggle_button_style()
+        right = QFrame()
+        right.setObjectName("card")
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(18, 14, 18, 14)
+        minutes_header = QHBoxLayout()
+        self.minutes_title_label = QLabel()
+        self.minutes_title_label.setStyleSheet(
+            "font-size: 18px; font-weight: 700;")
+        minutes_header.addWidget(self.minutes_title_label)
+        minutes_header.addStretch()
+        self.minutes_badge = QLabel()
+        minutes_header.addWidget(self.minutes_badge)
+        right_layout.addLayout(minutes_header)
+        self.minutes_view = QTextEdit()
+        self.minutes_view.setReadOnly(True)
+        self.minutes_view.setFrameShape(QTextEdit.Shape.NoFrame)
+        right_layout.addWidget(self.minutes_view, 1)
+        columns.addWidget(right, 1)
+        layout.addLayout(columns, 1)
 
-        if is_neon:
-            self.title_label.setStyleSheet(
-                "color: #ecfeff; font-size: 13px; font-weight: 700; letter-spacing: 0.3px; "
-                "background: transparent; border: none;"
-            )
-            self.token_badge.setStyleSheet(
-                "background-color: rgba(252, 238, 10, 18); color: #fef08a; "
-                "border: 1px solid rgba(252, 238, 10, 145); border-left: 3px solid #fcee0a; "
-                "border-radius: 4px; padding: 3px 9px; "
-                "font-family: 'Cascadia Mono', 'Consolas', 'Microsoft JhengHei UI'; "
-                "font-size: 11px; font-weight: 700;"
-            )
-            self.subtitle_view.setStyleSheet(
-                "QTextEdit { background-color: transparent; color: #ffffff; "
-                "selection-background-color: rgba(0, 240, 255, 90); }"
-            )
-            self.status_label.setStyleSheet(
-                "color: #9ac6df; font-size: 11px; font-weight: 600; background: transparent; border: none;"
-            )
-        elif self.theme == "light":
-            self.title_label.setStyleSheet("color: #334155; font-size: 12px; font-weight: 600;")
-            self.token_badge.setStyleSheet(
-                "background-color: rgba(15, 23, 42, 12); color: #334155; "
-                "border: 1px solid rgba(15, 23, 42, 24); border-radius: 6px; "
-                "padding: 3px 8px; font-size: 11px; font-weight: 600;"
-            )
-            self.subtitle_view.setStyleSheet(
-                "QTextEdit { background-color: transparent; color: #0f172a; selection-background-color: #2563eb; }"
-            )
-            self.status_label.setStyleSheet("color: #475569; font-size: 11px;")
-        else:
-            self.title_label.setStyleSheet("color: #9aa4b8; font-size: 12px; font-weight: 600;")
-            self.token_badge.setStyleSheet(
-                "background-color: rgba(255, 255, 255, 16); color: #cbd5e1; "
-                "border: 1px solid rgba(255, 255, 255, 24); border-radius: 6px; "
-                "padding: 3px 8px; font-size: 11px; font-weight: 600;"
-            )
-            self.subtitle_view.setStyleSheet(
-                "QTextEdit { background-color: transparent; color: #ffffff; selection-background-color: #3a7afe; }"
-            )
-            self.status_label.setStyleSheet("color: #8e96a8; font-size: 11px;")
+        self.results_status = QLabel()
+        self.results_status.setObjectName("muted")
+        layout.addWidget(self.results_status)
 
-        if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
-            if is_neon:
-                hint_color = "#7bf0ff"
-            elif self.theme == "light":
-                hint_color = "#475569"
-            else:
-                hint_color = "#8e96a8"
-            self.subtitle_view.setHtml(
-                f"<div style='color:{hint_color}; font-size:14px;'>{tr(self.ui_lang, 'welcome_hint')}</div>"
-            )
-        else:
-            self._rebuild_history_html()
-            self._render_subtitles()
-
-    def _update_token_badge(self) -> None:
-        total = self._session_in_tokens + self._session_out_tokens
-        self.token_badge.setText(
-            tr(
-                self.ui_lang,
-                "token_badge",
-                inp=format_token_count(self._session_in_tokens),
-                out=format_token_count(self._session_out_tokens),
-                total=format_token_count(total),
-                reqs=self._session_requests,
-            )
-        )
-        self.token_badge.setToolTip(
-            tr(
-                self.ui_lang,
-                "token_tooltip",
-                inp=self._session_in_tokens,
-                out=self._session_out_tokens,
-                total=total,
-                reqs=self._session_requests,
-            )
-        )
-
-    def _apply_ui_language(self) -> None:
-        lang = self.ui_lang
-        provider_name = PROVIDER_NAME_MAP.get(self.provider, self.provider)
-
-        self.setWindowTitle(tr(lang, "window_title"))
-        self.title_label.setText(tr(lang, "header_title"))
-        self.toggle_btn.setText(tr(lang, "stop_btn" if self._is_running else "start_btn"))
-        self.export_btn.setText(tr(lang, "export_btn"))
-        self.export_btn.setToolTip(tr(lang, "export_tooltip"))
-        self.clear_btn.setText(tr(lang, "clear_btn"))
-        self.settings_btn.setText(tr(lang, "settings_btn"))
-        self.min_btn.setToolTip(tr(lang, "min_tooltip"))
-        self.max_btn.setToolTip(tr(lang, "max_tooltip"))
-        self.close_btn.setToolTip(tr(lang, "close_tooltip"))
-        self._update_token_badge()
-
-        if not self._transcript_entries and not self._current_orig_buf and not self._current_trans_buf:
-            if self.theme == "neon-noir":
-                hint_color = "#7bf0ff"
-            elif self.theme == "light":
-                hint_color = "#475569"
-            else:
-                hint_color = "#8e96a8"
-            self.subtitle_view.setHtml(
-                f"<div style='color:{hint_color}; font-size:14px;'>{tr(lang, 'welcome_hint')}</div>"
-            )
-        else:
-            self._rebuild_history_html()
-            self._render_subtitles()
-
-        if not self._is_running:
-            if self.api_key:
-                self.status_label.setText(
-                    tr(lang, "status_ready", provider=provider_name, model=self.model)
-                )
-            else:
-                self.status_label.setText(tr(lang, "status_need_key", provider=provider_name))
-
-    def _rebuild_history_html(self) -> None:
-        self._history_html = [
-            self._format_block(e["original"], e["translated"]) for e in self._transcript_entries
-        ]
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.discard_btn = QPushButton()
+        self.discard_btn.setObjectName("danger_outline")
+        actions.addWidget(self.discard_btn)
+        actions.addStretch()
+        self.export_transcript_btn = QPushButton()
+        actions.addWidget(self.export_transcript_btn)
+        self.export_minutes_btn = QPushButton()
+        self.export_minutes_btn.setObjectName("primary")
+        actions.addWidget(self.export_minutes_btn)
+        self.export_audio_btn = QPushButton()
+        actions.addWidget(self.export_audio_btn)
+        results_grip = QSizeGrip(self.container)
+        results_grip.setFixedSize(16, 16)
+        actions.addWidget(results_grip)
+        layout.addLayout(actions)
+        return page
 
     def _connect_signals(self) -> None:
-        self.toggle_btn.clicked.connect(self._toggle_translation)
-        self.export_btn.clicked.connect(self._export_transcript)
-        self.clear_btn.clicked.connect(self._clear_subtitles)
+        self.start_btn.clicked.connect(self._start_translation)
+        self.pause_btn.clicked.connect(self._toggle_pause)
+        self.stop_btn.clicked.connect(lambda: self._stop_translation(finalize=True))
+        self.pin_btn.clicked.connect(self._toggle_pin)
         self.settings_btn.clicked.connect(self._open_settings)
-        self.min_btn.clicked.connect(self.showMinimized)
-        self.max_btn.clicked.connect(self._toggle_maximize)
-        self.close_btn.clicked.connect(self.close)
-        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        self.mini_settings_btn.clicked.connect(self._open_settings)
+        self.results_settings_btn.clicked.connect(self._open_settings)
+        self.token_btn.clicked.connect(self._open_token_dashboard)
+        self.mini_token_btn.clicked.connect(self._open_token_dashboard)
+        self.results_token_btn.clicked.connect(self._open_token_dashboard)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        self.lang_combo.currentIndexChanged.connect(self._on_target_lang_changed)
+        self.discard_btn.clicked.connect(self._discard_and_back)
+        self.results_home_btn.clicked.connect(lambda: self._show_page(self.PAGE_SETUP))
+        self.export_transcript_btn.clicked.connect(self._export_transcript)
+        self.export_minutes_btn.clicked.connect(self._export_minutes)
+        self.export_audio_btn.clicked.connect(self._export_audio)
 
         self.sig_original.connect(self._handle_original)
         self.sig_translated.connect(self._handle_translated)
         self.sig_turn_complete.connect(self._handle_turn_complete)
         self.sig_status.connect(self._handle_status)
         self.sig_error.connect(self._handle_error)
+        self.sig_silence_warning.connect(self._handle_silence_warning)
+        self.sig_level.connect(self._handle_level)
         self.sig_usage.connect(self._handle_usage)
+        self.sig_session_finalized.connect(self._on_session_finalized)
+
+    def _show_page(self, page: int) -> None:
+        self.pages.setCurrentIndex(page)
+        if not self.isMaximized():
+            sizes = {
+                self.PAGE_SETUP: (1180, 640),
+                self.PAGE_MINI: (920, 420),
+                self.PAGE_RESULTS: (1180, 680),
+            }
+            self.resize(*sizes[page])
+        if page == self.PAGE_SETUP:
+            self._refresh_setup_status()
 
     def _toggle_maximize(self) -> None:
         if self.isMaximized():
             self.showNormal()
-            self.max_btn.setText("□")
         else:
             self.showMaximized()
-            self.max_btn.setText("❐")
+        self._sync_maximize_buttons()
 
-    def _toggle_translation(self) -> None:
-        if self._is_running:
-            self._stop_translation()
+    def _sync_maximize_buttons(self) -> None:
+        glyph = "❐" if self.isMaximized() else "□"
+        for btn in self._max_btns:
+            btn.setText(glyph)
+
+    def _toggle_pin(self) -> None:
+        was_max = self.isMaximized()
+        self._pinned = not self._pinned
+        flags = self.windowFlags()
+        if self._pinned:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
         else:
-            self._start_translation()
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        if was_max:
+            self.showMaximized()
+        else:
+            self.show()
+        self._sync_maximize_buttons()
+        self.pin_btn.setText(tr(self.ui_lang, "pin_on" if self._pinned else "pin_off"))
+
+    # ------------------------------------------------------- theme / i18n
+    def _apply_theme(self) -> None:
+        theme = self.theme
+        self.container.setStyleSheet(build_stylesheet(theme))
+        for pid, card in self.package_cards.items():
+            card.refresh(self.ui_lang, theme, pid == self.selected_package_id)
+        self.platform_value.setStyleSheet(
+            f"color: {theme.warn_text}; font-weight: 700;")
+        self._refresh_mini_header()
+        self._render_subtitles()
+        self._render_results_transcript()
+
+    def _set_theme(self, theme_id: str, persist: bool = True) -> None:
+        self.theme_id = get_theme(theme_id).id
+        idx = self.theme_combo.findData(self.theme_id)
+        if idx >= 0 and self.theme_combo.currentIndex() != idx:
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(idx)
+            self.theme_combo.blockSignals(False)
+        self._apply_theme()
+        if persist:
+            self._save_env({"UI_THEME": self.theme_id})
+
+    def _on_theme_combo_changed(self) -> None:
+        self._set_theme(self.theme_combo.currentData() or DEFAULT_THEME)
+
+    def _save_env(self, values: dict[str, str]) -> None:
+        try:
+            if not ENV_PATH.exists():
+                ENV_PATH.touch()
+            for key, value in values.items():
+                set_key(str(ENV_PATH), key, value)
+        except Exception as exc:
+            QMessageBox.warning(
+                self, tr(self.ui_lang, "save_error_title"),
+                tr(self.ui_lang, "save_error_msg", err=exc))
+
+    def _apply_ui_language(self) -> None:
+        lang = self.ui_lang
+        self.setWindowTitle(tr(lang, "window_title"))
+        self.setup_title.setText(tr(lang, "header_title"))
+        self.setup_subtitle.setText(tr(lang, "setup_subtitle"))
+        self.settings_btn.setText(tr(lang, "settings_btn"))
+        self.mini_settings_btn.setText(tr(lang, "settings_btn"))
+        self.results_settings_btn.setText(tr(lang, "settings_btn"))
+        self.token_btn.setText(tr(lang, "token_btn"))
+        self.mini_token_btn.setText(tr(lang, "token_btn"))
+        self.results_token_btn.setText(tr(lang, "token_btn"))
+        for i in range(self.theme_combo.count()):
+            tid = self.theme_combo.itemData(i)
+            self.theme_combo.setItemText(
+                i, tr(lang, "theme_top_label", theme=tid))
+        self.minutes_notice.setText(tr(lang, "minutes_notice"))
+        self.source_label.setText(tr(lang, "source_label"))
+        self.target_lang_label.setText(tr(lang, "target_lang_label"))
+        self.platform_label.setText(tr(lang, "platform_label"))
+        self.platform_value.setText(tr(lang, "platform_status"))
+        self.privacy_note.setText(tr(lang, "privacy_note_setup"))
+        self.start_btn.setText(tr(lang, "start_btn"))
+        self.pause_btn.setText(tr(lang, "resume_btn" if self._paused else "pause_btn"))
+        self.stop_btn.setText(tr(lang, "stop_plain"))
+        self.pin_btn.setText(tr(lang, "pin_on" if self._pinned else "pin_off"))
+        self.usage_label.setText(tr(lang, "usage_label"))
+        self.usage_hint.setText(tr(lang, "usage_per_call"))
+        self.record_only_body.setText(tr(lang, "mini_record_only_body"))
+        self.record_only_hint.setText(tr(lang, "mini_record_only_hint"))
+        self.change_pkg_hint.setText(tr(lang, "change_pkg_hint"))
+        self.results_title.setText(tr(lang, "results_title"))
+        self.results_hint.setText(tr(lang, "results_hint"))
+        self.results_home_btn.setToolTip(tr(lang, "back_setup_btn"))
+        self.discard_btn.setText(tr(lang, "discard_btn"))
+        self.export_transcript_btn.setText(tr(lang, "export_transcript_btn"))
+        self.export_minutes_btn.setText(tr(lang, "export_minutes_btn"))
+        self.export_audio_btn.setText(tr(lang, "export_audio_btn"))
+        for btn, tip_key in self._window_ctrl_btns:
+            btn.setToolTip(tr(lang, tip_key))
+        self._refresh_source_value()
+        self._apply_theme()
+        self._refresh_setup_status()
+        self._refresh_results_header()
+
+    def _refresh_source_value(self) -> None:
+        if self.target_app_name:
+            text = tr(self.ui_lang, "source_app", app=self.target_app_name)
+        elif self.device_name:
+            text = self.device_name
+        else:
+            text = tr(self.ui_lang, "source_system")
+        self.source_value.setText(text)
+
+    def _refresh_setup_status(self) -> None:
+        if self._is_running:
+            return
+        provider_name = PROVIDER_NAME_MAP.get(self.provider, self.provider)
+        pkg = get_package(self.selected_package_id)
+        if pkg.transcript and not self.api_key:
+            self.setup_status.setText(
+                tr(self.ui_lang, "status_need_key", provider=provider_name))
+        else:
+            self.setup_status.setText(tr(
+                self.ui_lang, "status_ready",
+                provider=provider_name, model=self.model))
+
+    def _select_package(self, package_id: int) -> None:
+        if self._is_running:
+            return  # changing package requires stopping first
+        self.selected_package_id = package_id
+        self._apply_theme()
+        self._refresh_setup_status()
+
+    def _on_target_lang_changed(self) -> None:
+        data = self.lang_combo.currentData()
+        if data:
+            self.target_lang_code = data[1]
+            self._save_env({"TARGET_LANGUAGE_CODE": self.target_lang_code})
+
+    # ------------------------------------------------------------ settings
+    def _open_settings(self) -> None:
+        current_source = (
+            ("process", self.target_pid, self.target_app_name)
+            if self.target_pid is not None
+            else ("device", self.device_index, self.device_name)
+        )
+        old_stream_sig = (
+            self.provider, self.model, self.api_key, self.target_lang_code,
+            self.target_pid, self.device_index, self.device_name, self.glossary,
+        )
+        dlg = SettingsDialog(
+            self,
+            ui_lang=self.ui_lang,
+            provider=self.provider,
+            model=self.model,
+            api_keys=self.api_keys,
+            glossary=self.glossary,
+            selected_source=current_source,
+            trans_font_size=self.trans_font_size,
+            orig_font_size=self.orig_font_size,
+            trans_color=self.trans_color_override,
+            orig_color=self.orig_color_override,
+            target_lang_code=self.target_lang_code,
+            theme_id=self.theme_id,
+            capturing=self._is_running,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.ui_lang = dlg.ui_lang_combo.currentData() or "en"
+        self.provider = dlg.provider_combo.currentData() or "gemini"
+        self.model = (dlg.model_combo.currentData()
+                      or DEFAULT_MODEL_BY_PROVIDER[self.provider])
+        updated_keys = dlg.get_api_keys()
+        env_values: dict[str, str] = {}
+        for pid, env_var in PROVIDER_ENV_MAP.items():
+            val = updated_keys.get(pid, "").strip()
+            if val != self.api_keys.get(pid, ""):
+                self.api_keys[pid] = val
+                if val:
+                    env_values[env_var] = val
+        self.glossary = dlg.glossary_input.toPlainText().strip()
+        src_mode, src_id, src_name = (
+            dlg.device_combo.currentData() or ("device", None, ""))
+        if src_mode == "process":
+            self.target_pid, self.target_app_name = src_id, src_name
+            self.device_index, self.device_name = None, ""
+        else:
+            self.target_pid, self.target_app_name = None, ""
+            self.device_index, self.device_name = src_id, src_name or ""
+
+        self.trans_font_size = dlg.trans_font_spin.value()
+        self.orig_font_size = dlg.orig_font_spin.value()
+        self.font_size = self.trans_font_size
+        self.trans_color_override = dlg.get_trans_color_override()
+        self.orig_color_override = dlg.get_orig_color_override()
+
+        self.target_lang_code = (
+            dlg.target_lang_combo.currentData() or self.target_lang_code)
+        idx = next(
+            (i for i, (_, _, c) in enumerate(LANGUAGE_OPTIONS)
+             if c == self.target_lang_code), 0)
+        self.lang_combo.blockSignals(True)
+        self.lang_combo.setCurrentIndex(idx)
+        self.lang_combo.blockSignals(False)
+
+        env_values.update({
+            "UI_LANGUAGE": self.ui_lang,
+            "AI_PROVIDER": self.provider,
+            "AI_MODEL": self.model,
+            "TARGET_LANGUAGE_CODE": self.target_lang_code,
+            "TRANS_FONT_SIZE": str(self.trans_font_size),
+            "ORIG_FONT_SIZE": str(self.orig_font_size),
+            "TRANS_COLOR": self.trans_color_override,
+            "ORIG_COLOR": self.orig_color_override,
+        })
+        self._save_env(env_values)
+        self._set_theme(dlg.theme_combo.currentData() or DEFAULT_THEME)
+        self._apply_ui_language()
+
+        # Re-render results/minutes too if on Results page so font/color apply immediately.
+        if self.pages.currentIndex() == self.PAGE_RESULTS and self._last_outputs is not None:
+            self._show_results(outputs=self._last_outputs, generating=False)
+
+        # If currently running and stream settings changed, hot-restart the stream
+        # seamlessly while preserving transcript entries & ongoing recording!
+        new_stream_sig = (
+            self.provider, self.model, self.api_key, self.target_lang_code,
+            self.target_pid, self.device_index, self.device_name, self.glossary,
+        )
+        if self._is_running and new_stream_sig != old_stream_sig:
+            self._hot_restart_stream()
+
+    def _open_token_dashboard(self) -> None:
+        session_id = self._session_id or self._last_session_id
+        aggregate = self.usage.aggregate(session_id=session_id)
+        dlg = TokenDashboardDialog(
+            self, lang=self.ui_lang, theme=self.theme, aggregate=aggregate)
+        dlg.exec()
+
+    # ------------------------------------------------------------- session
+    def _confirm_recording_privacy(self) -> bool:
+        """Privacy reminder before EVERY recording start (packages 1/2/3).
+        Confirm starts, cancel does not; no 'don't show again'."""
+        box = QMessageBox(self)
+        if self._pinned:
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr(self.ui_lang, "privacy_title"))
+        box.setText(tr(self.ui_lang, "privacy_text"))
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Yes
 
     def _init_autosave_file(self, target_lang_label: str) -> None:
         TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        now = datetime.now()
-        self._session_start_time = now
-        self._autosave_path = TRANSCRIPTS_DIR / f"transcript_{now.strftime('%Y%m%d_%H%M%S')}.md"
+        now = self._session_start_time or datetime.now()
+        self._autosave_path = (
+            TRANSCRIPTS_DIR / f"transcript_{now.strftime('%Y%m%d_%H%M%S')}.md")
         lang = self.ui_lang
         header = (
             f"{tr(lang, 'md_title')}\n\n"
             f"- {tr(lang, 'md_start_time')}: {now.strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"- {tr(lang, 'md_target_lang')}: {target_lang_label}\n"
-            f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)} ({self.model})\n\n---\n\n"
+            f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)}"
+            f" ({self.model})\n\n---\n\n"
         )
         self._autosave_path.write_text(header, encoding="utf-8")
 
@@ -1844,84 +1471,748 @@ class SubtitleOverlayWindow(QWidget):
             f.write("".join(lines))
 
     def _start_translation(self) -> None:
-        if not self.api_key:
+        if self._is_running:
+            return
+        pkg = get_package(self.selected_package_id)
+        if pkg.needs_privacy_reminder and not self._confirm_recording_privacy():
+            return
+        if pkg.transcript and not self.api_key:
             self._open_settings()
             if not self.api_key:
                 return
 
-        if self._autosave_path is None:
+        # Fresh session: previous results were already saved/exportable.
+        self._transcript_entries = []
+        self._current_orig_buf = ""
+        self._current_trans_buf = ""
+        self._turn_started_at = None
+        self._last_text_at = None
+        self._turn_had_real_usage = False
+        self._last_outputs = None
+        self._paused = False
+        self._elapsed_accum = 0.0
+        now = datetime.now()
+        self._session_start_time = now
+        self._session_id = f"{now.strftime('%Y%m%d_%H%M%S')}_pkg{pkg.id}"
+        self._session_dir = SESSIONS_DIR / self._session_id
+        self._active_package = pkg
+        self._last_package = pkg
+        self._autosave_path = None
+        if pkg.transcript:
             self._init_autosave_file(self.lang_combo.currentText())
 
-        target_lang, target_lang_code = self.lang_combo.currentData()
-        self._translator = create_translator(
-            provider=self.provider,
-            api_key=self.api_key,
-            model=self.model,
-            target_language=target_lang,
-            target_language_code=target_lang_code,
-            glossary=self.glossary,
-            device_index=self.device_index,
-            target_pid=self.target_pid,
-            target_app_name=self.target_app_name,
-            openai_api_key_fallback=self.api_keys.get("openai", ""),
-            on_original=self.sig_original.emit,
-            on_translated=self.sig_translated.emit,
-            on_turn_complete=self.sig_turn_complete.emit,
-            on_status=self.sig_status.emit,
-            on_error=self.sig_error.emit,
-            on_usage=self.sig_usage.emit,
-        )
-        self._translator.start()
-        self._is_running = True
-        self.toggle_btn.setText(tr(self.ui_lang, "stop_btn"))
-        self._apply_toggle_button_style()
+        if pkg.record:
+            self._recorder = DualTrackRecorder()
+            self._recorder.start()
+            recorder = self._recorder
+            self._mic = create_mic_capturer(
+                on_chunk=lambda pcm: (
+                    recorder.feed("mic", pcm)
+                    if (self._recorder is recorder and not self._paused) else None
+                ),
+                on_error=self.sig_error.emit,
+            )
+            self._mic.start()
 
-    def _stop_translation(self) -> None:
+        self._is_running = True
+        self._started_monotonic = time.monotonic()
+        self._start_stream_workers(pkg)
+
+        self._timer.start()
+        self.pause_btn.setText(tr(self.ui_lang, "pause_btn"))
+        self._refresh_mini_header()
+        self._refresh_usage_bar()
+        self._render_subtitles()
+        self._show_page(self.PAGE_MINI)
+
+    def _start_stream_workers(self, pkg) -> None:
+        if pkg.transcript:
+            target_lang, target_lang_code = self.lang_combo.currentData()
+            self._translator = create_translator(
+                provider=self.provider,
+                api_key=self.api_key,
+                model=self.model,
+                target_language=target_lang,
+                target_language_code=target_lang_code,
+                glossary=self.glossary,
+                device_index=self.device_index,
+                device_name=self.device_name,
+                target_pid=self.target_pid,
+                target_app_name=self.target_app_name,
+                openai_api_key_fallback=self.api_keys.get("openai", ""),
+                on_original=self.sig_original.emit,
+                on_translated=self.sig_translated.emit,
+                on_turn_complete=self.sig_turn_complete.emit,
+                on_status=self.sig_status.emit,
+                on_error=self.sig_error.emit,
+                on_silence_warning=self.sig_silence_warning.emit,
+                on_level=self.sig_level.emit,
+                on_usage=self.sig_usage.emit,
+                translate=pkg.translation,
+                on_audio_chunk=(
+                    (lambda pcm: self._recorder.feed("remote", pcm)
+                     if (self._recorder and not self._paused) else None)
+                    if pkg.record else None
+                ),
+            )
+            if self._paused and hasattr(self._translator, "set_paused"):
+                self._translator.set_paused(True)
+            self._translator.start()
+            self.status_label.setText(tr(
+                self.ui_lang, "status_connecting",
+                provider=PROVIDER_NAME_MAP.get(self.provider, self.provider),
+                model=self.model))
+        else:
+            # Package 1: record only, no API key / translator needed.
+            self._record_capturer = create_system_capturer(
+                device_index=self.device_index,
+                device_name=self.device_name,
+                target_pid=self.target_pid,
+                target_app_name=self.target_app_name,
+                on_error=self.sig_error.emit,
+                raw_tap=lambda pcm: (
+                    self._recorder.feed("remote", pcm)
+                    if (self._recorder and not self._paused) else None
+                ),
+                on_silence_warning=self.sig_silence_warning.emit,
+                on_notice=self.sig_status.emit,
+                on_level=self.sig_level.emit,
+            )
+            self._record_capturer.start()
+
+            def _drain(capturer=self._record_capturer):
+                while self._is_running and self._record_capturer is capturer:
+                    try:
+                        capturer.audio_queue.get(timeout=0.25)
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_drain, daemon=True).start()
+            self.status_label.setText(
+                tr(self.ui_lang, "status_recording", pkg=pkg.id))
+
+    def _hot_restart_stream(self) -> None:
+        """Restart only the translator / remote capturer when Settings change live."""
+        pkg = self._active_package
+        if not self._is_running or pkg is None:
+            return
         self._flush_current_turn()
         if self._translator:
             self._translator.stop()
             self._translator = None
+        if self._record_capturer:
+            self._record_capturer.stop()
+            self._record_capturer = None
+        self._start_stream_workers(pkg)
+
+    def _toggle_pause(self) -> None:
+        if not self._is_running:
+            return
+        if not self._paused:
+            self._flush_current_turn()
+            if self._started_monotonic is not None:
+                self._elapsed_accum += max(0.0, time.monotonic() - self._started_monotonic)
+                self._started_monotonic = None
+            self._paused = True
+            if self._translator and hasattr(self._translator, "set_paused"):
+                self._translator.set_paused(True)
+            self.pause_btn.setText(tr(self.ui_lang, "resume_btn"))
+            self.status_label.setText(tr(self.ui_lang, "status_paused"))
+        else:
+            self._paused = False
+            self._started_monotonic = time.monotonic()
+            if self._translator and hasattr(self._translator, "set_paused"):
+                self._translator.set_paused(False)
+            self.pause_btn.setText(tr(self.ui_lang, "pause_btn"))
+            self.status_label.setText(tr(
+                self.ui_lang, "status_translating",
+                device=self.target_app_name or self.device_name or "Auto",
+                provider=PROVIDER_NAME_MAP.get(self.provider, self.provider),
+                model=self.model,
+            ))
+        self._refresh_mini_header()
+
+    def _stop_translation(self, finalize: bool = True) -> None:
+        was_running = self._is_running
+        pkg = self._active_package
+        self._flush_current_turn()  # records final partial turn's usage
+        if self._translator:
+            self._translator.stop()
+            self._translator = None
         self._is_running = False
-        self.toggle_btn.setText(tr(self.ui_lang, "start_btn"))
-        self._apply_toggle_button_style()
-        self.status_label.setText(tr(self.ui_lang, "status_stopped"))
+        self._paused = False
+        self._elapsed_accum = 0.0
+        self._started_monotonic = None
+        self._timer.stop()
+        if self._record_capturer:
+            self._record_capturer.stop()
+            self._record_capturer = None
+        if self._mic:
+            self._mic.stop()
+            self._mic = None
+        if not was_running or pkg is None or self._session_dir is None:
+            return
+        if self._recorder:
+            self._recorder.stop()
+        entries = list(self._transcript_entries)
+        session_dir = self._session_dir
+        recorder = self._recorder
+        session_id = self._session_id
+        self._last_session_id = session_id
+        started_dt = self._session_start_time or datetime.now()
+        started = started_dt.strftime("%Y-%m-%d %H:%M:%S")
+        file_stamp = started_dt.strftime("%Y%m%d_%H%M%S")
+        provider, model, api_key = self.provider, self.model, self.api_key
+        self._recorder = None
+        self._active_package = None
+        self._session_id = ""
 
-    def _on_language_changed(self) -> None:
-        if self._is_running:
-            self._stop_translation()
-            self._start_translation()
+        if not finalize:
+            return
 
-    def _clear_subtitles(self) -> None:
-        self._history_html.clear()
-        self._transcript_entries.clear()
+        # Results page immediately; minutes fill in when finalized.
+        self._show_results(outputs=None, generating=pkg.transcript)
+        self._show_page(self.PAGE_RESULTS)
+
+        def _record_minutes_usage(event: dict) -> None:
+            self.usage.record(
+                feature="minutes",
+                provider=event.get("provider", provider),
+                model=event.get("model", ""),
+                input_tokens=event.get("input_tokens"),
+                output_tokens=event.get("output_tokens"),
+                input_text=event.get("input_text", ""),
+                output_text=event.get("output_text", ""),
+                session_id=session_id,
+            )
+
+        def _finalize_in_thread() -> None:
+            outputs = finalize_session(
+                pkg, session_dir, entries, recorder,
+                stem=f"session_{file_stamp}",
+                header_lines=[
+                    "# Session / 工作階段",
+                    f"- Package: {pkg.id}",
+                    f"- Started: {started}",
+                ],
+                minutes_generator=lambda ents: generate_meeting_minutes(
+                    ents,
+                    provider=provider,
+                    api_key=api_key,
+                    selected_model=model,
+                    local_fallback=lambda: build_summary(ents),
+                    on_usage=_record_minutes_usage,
+                ),
+            )
+            self.sig_session_finalized.emit(outputs)
+
+        threading.Thread(target=_finalize_in_thread, daemon=True).start()
+
+    def _on_session_finalized(self, outputs) -> None:
+        self._last_outputs = outputs
+        if self.pages.currentIndex() == self.PAGE_RESULTS:
+            self._show_results(outputs=outputs, generating=False)
+
+    # ---------------------------------------------------------------- mini
+    def _tick_timer(self) -> None:
+        now = time.monotonic()
+        total_sec = self._elapsed_accum
+        if self._started_monotonic is not None and not self._paused:
+            total_sec += max(0.0, now - self._started_monotonic)
+        elapsed = int(total_sec)
+        hrs, rem = divmod(elapsed, 3600)
+        mins, secs = divmod(rem, 60)
+        self.mini_elapsed.setText(
+            f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs
+            else f"{mins:02d}:{secs:02d}")
+
+        # Automatic paragraph segmentation so pauses, video switches, and long
+        # continuous speech cleanly break into readable paragraphs WITHOUT
+        # splitting an original sentence before its delayed translation arrives.
+        if self._is_running and not self._paused and (
+            self._current_orig_buf.strip() or self._current_trans_buf.strip()
+        ):
+            gap = (now - self._last_text_at) if self._last_text_at is not None else 0.0
+            dur = (now - self._turn_started_at) if self._turn_started_at is not None else 0.0
+            pkg = self._active_package
+            want_trans = pkg is None or pkg.translation
+            has_trans = bool(self._current_trans_buf.strip())
+            waiting_for_trans = want_trans and not has_trans
+            tail_text = (self._current_trans_buf or self._current_orig_buf).rstrip()
+            ends_punct = bool(tail_text) and tail_text.endswith(self._SENTENCE_ENDINGS)
+
+            if waiting_for_trans:
+                # Give Live Translate up to 4.5s for output_transcription to
+                # catch up with input_transcription before sealing the block.
+                if gap >= 4.5 or dur >= 25.0:
+                    self._flush_current_turn()
+            else:
+                if gap >= 2.5 or (dur >= 12.0 and ends_punct) or dur >= 20.0:
+                    self._flush_current_turn()
+
+    def _refresh_mini_header(self) -> None:
+        lang, theme = self.ui_lang, self.theme
+        pkg = self._active_package or get_package(self.selected_package_id)
+        recording = pkg.record
+        if self._paused:
+            dot_color = theme.pause_bg
+            state_text = tr(lang, "paused_label")
+        else:
+            dot_color = theme.danger if recording else theme.accent
+            state_text = tr(lang, "rec_label" if recording else "capturing_label")
+        self.mini_dot.setStyleSheet(f"color: {dot_color}; font-size: 16px;")
+        self.mini_state.setText(state_text)
+        self.mini_state.setStyleSheet(f"color: {dot_color}; font-weight: 700;")
+        badge_key = (
+            "badge_translation" if pkg.translation
+            else "badge_transcript" if pkg.transcript
+            else "badge_record"
+        )
+        self.mini_badge.setText(tr(lang, badge_key))
+        self.mini_badge.setStyleSheet(
+            f"background-color: {theme.accent}; color: {theme.on_accent};"
+            " border-radius: 10px; padding: 3px 12px; font-weight: 700;")
+        self.usage_bar.setVisible(pkg.transcript)
+        self.subtitle_view.setVisible(pkg.transcript)
+        self.record_only_box.setVisible(not pkg.transcript)
+        self._tick_timer()
+
+    def _refresh_usage_bar(self) -> None:
+        bucket = dict(self.usage.session_bucket(self._session_id))
+        # While streaming before turn flush / metadata arrives, reflect live
+        # in-flight text volume so the counter visibly updates in real time.
+        if (
+            self._is_running
+            and not self._turn_had_real_usage
+            and (self._current_orig_buf.strip() or self._current_trans_buf.strip())
+        ):
+            live_in = estimate_tokens(self._current_orig_buf.strip())
+            live_out = estimate_tokens(
+                self._current_trans_buf.strip() or self._current_orig_buf.strip()
+            )
+            bucket["input_tokens"] = int(bucket.get("input_tokens") or 0) + live_in
+            bucket["output_tokens"] = int(bucket.get("output_tokens") or 0) + live_out
+            if int(bucket.get("calls") or 0) == 0:
+                bucket["calls"] = 1
+            bucket["has_estimated"] = True
+        self.usage_line.setText(format_usage_line(bucket, self.ui_lang))
+        hint = tr(self.ui_lang, "usage_per_call")
+        if bucket.get("has_estimated"):
+            hint += " " + tr(self.ui_lang, "usage_estimated_suffix")
+        self.usage_hint.setText(hint)
+
+    def _render_subtitles(self) -> None:
+        pkg = self._active_package or self._last_package
+        if pkg is not None and not pkg.transcript:
+            return
+        theme = self.theme
+        trans_sz = self.trans_font_size
+        orig_sz = self.orig_font_size
+        trans_col = self.effective_trans_color
+        orig_col = self.effective_orig_color
+        want_trans = pkg is None or pkg.translation
+
+        # Preserve scroll position if user scrolled up to read earlier paragraphs.
+        sb = self.subtitle_view.verticalScrollBar()
+        at_bottom = sb.value() >= max(0, sb.maximum() - 24)
+
+        blocks: list[str] = []
+        # Show recent sealed paragraphs + live active paragraph clearly separated.
+        recent_entries = self._transcript_entries[-40:]
+        for entry in recent_entries:
+            stamp = _escape(entry.get("time_str", ""))
+            orig = entry.get("original", "").strip()
+            trans = entry.get("translated", "").strip()
+            parts: list[str] = [
+                f"<div style='color:{theme.muted}; font-size:9pt; margin-bottom:2px;"
+                f" font-family:{FONT_STACK_CSS};'>[{stamp}]</div>"
+            ]
+            if want_trans and trans:
+                parts.append(
+                    f"<div style='color:{trans_col}; font-size:{trans_sz}pt;"
+                    f" font-weight:700; line-height:1.45; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(trans)}</div>"
+                )
+            if orig:
+                parts.append(
+                    f"<div style='color:{orig_col}; font-size:{orig_sz}pt;"
+                    f" line-height:1.45; margin-top:3px; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(orig)}</div>"
+                )
+            blocks.append(
+                f"<div style='margin:0 0 6px 0;'>"
+                + "".join(parts)
+                + "</div>"
+                + f"<hr style='background-color:{theme.border}; border:0; height:1px;'/>"
+            )
+
+        cur_orig = self._current_orig_buf.strip()
+        cur_trans = self._current_trans_buf.strip()
+        if cur_orig or cur_trans:
+            live_parts: list[str] = []
+            if want_trans and cur_trans:
+                live_parts.append(
+                    f"<div style='color:{trans_col}; font-size:{trans_sz}pt;"
+                    f" font-weight:700; line-height:1.45; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(cur_trans)}</div>"
+                )
+            if cur_orig:
+                live_parts.append(
+                    f"<div style='color:{orig_col}; font-size:{orig_sz}pt;"
+                    f" line-height:1.45; margin-top:3px; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(cur_orig)}</div>"
+                )
+            blocks.append(
+                f"<div style='border-left:3px solid {theme.danger};"
+                f" padding:6px 0 6px 10px; margin-bottom:4px;'>"
+                + "".join(live_parts) + "</div>"
+            )
+
+        if not blocks:
+            blocks.append(
+                f"<div style='color:{theme.muted}; font-size:{trans_sz}pt;"
+                f" font-family:{FONT_STACK_CSS};'>"
+                f"{_escape(tr(self.ui_lang, 'mini_waiting'))}</div>"
+            )
+        self.subtitle_view.setHtml("".join(blocks))
+        if at_bottom:
+            sb.setValue(sb.maximum())
+
+    def _handle_original(self, text: str) -> None:
+        if self._paused:
+            return
+        now = time.monotonic()
+        if self._turn_started_at is None:
+            self._turn_started_at = now
+        self._last_text_at = now
+        self._current_orig_buf += text
+        self._render_subtitles()
+        self._refresh_usage_bar()
+
+    def _handle_translated(self, text: str) -> None:
+        if self._paused:
+            return
+        now = time.monotonic()
+        if self._turn_started_at is None:
+            self._turn_started_at = now
+        self._last_text_at = now
+        self._current_trans_buf += text
+        self._render_subtitles()
+        self._refresh_usage_bar()
+
+    def _handle_usage(self, in_tokens: int, out_tokens: int, calls: int) -> None:
+        if not self._is_running:
+            return
+        pkg = self._active_package
+        if pkg is None or not pkg.transcript:
+            return
+        feature = "translation" if pkg.translation else "transcript"
+        if in_tokens > 0 or out_tokens > 0:
+            self._turn_had_real_usage = True
+        self.usage.record(
+            feature=feature,
+            provider=self.provider,
+            model=self.model,
+            input_tokens=in_tokens,
+            output_tokens=out_tokens,
+            calls=calls,
+            session_id=self._session_id,
+        )
+        self._refresh_usage_bar()
+
+    def _flush_current_turn(self) -> None:
+        orig = self._current_orig_buf.strip()
+        trans = self._current_trans_buf.strip()
+        self._turn_started_at = None
+        self._last_text_at = None
+        if not (orig or trans):
+            return
+        now = datetime.now()
+        offset = (
+            (now - self._session_start_time).total_seconds()
+            if self._session_start_time else 0.0
+        )
+        entry = {
+            "time_str": now.strftime("%H:%M:%S"),
+            "offset_sec": max(0.0, offset),
+            "original": orig,
+            "translated": trans,
+        }
+        self._transcript_entries.append(entry)
+        self._append_autosave(entry)
         self._current_orig_buf = ""
         self._current_trans_buf = ""
-        self._segment_start_time = None
+        # Record estimated token usage only when real provider usage_metadata
+        # did not arrive for this turn (prevents double-counting).
+        pkg = self._active_package
+        if (
+            self._is_running
+            and pkg is not None
+            and pkg.transcript
+            and not self._turn_had_real_usage
+        ):
+            if pkg.translation:
+                feature, in_text, out_text = "translation", orig, trans
+            else:
+                feature, in_text, out_text = "transcript", orig, orig
+            self.usage.record(
+                feature=feature, provider=self.provider, model=self.model,
+                input_text=in_text, output_text=out_text,
+                session_id=self._session_id,
+            )
+        self._turn_had_real_usage = False
+        self._refresh_usage_bar()
+        self._render_subtitles()
+
+    def _handle_turn_complete(self) -> None:
+        pkg = self._active_package
+        want_trans = pkg is None or pkg.translation
+        # If only input_transcription arrived and output_transcription hasn't
+        # landed yet, hold the paragraph briefly instead of orphaning the
+        # translation into the next block.
+        if (
+            want_trans
+            and self._current_orig_buf.strip()
+            and not self._current_trans_buf.strip()
+        ):
+            return
+        self._flush_current_turn()
+
+    def _handle_status(self, msg: str) -> None:
+        self.status_label.setStyleSheet(f"color: {self.theme.muted};")
+        self.status_label.setText(msg)
+
+    def _handle_level(self, rms: float, pid: int, fmt: str) -> None:
+        from audio_levels import level_bar
+        if not self._is_running:
+            return
+        self.level_label.setText(
+            f"PID {pid} {level_bar(rms)} {fmt}".strip())
+
+    def _handle_silence_warning(self) -> None:
+        # Long total silence: likely muted system output (post-volume
+        # loopback hears nothing) or wrong device/app. Hint, don't die.
+        if not self._is_running:
+            return
+        self.status_label.setStyleSheet(f"color: {self.theme.warn_text};")
+        self.status_label.setText(tr(self.ui_lang, "silence_warning"))
+
+    def _handle_error(self, msg: str) -> None:
+        # Defence in depth: never display a key, even if a backend
+        # error message echoes it back.
+        msg = sanitize(msg, tuple(self.api_keys.values()))
+        self.status_label.setStyleSheet(f"color: {self.theme.danger};")
+        self.status_label.setText(msg)
+
+    # ------------------------------------------------------------- results
+    def _refresh_results_header(self) -> None:
+        pkg = self._last_package
+        lang = self.ui_lang
+        if pkg is not None and pkg.translation:
+            self.results_transcript_title.setText(
+                tr(lang, "results_transcript_title"))
+        else:
+            self.results_transcript_title.setText(
+                tr(lang, "results_transcript_only_title"))
+
+    def _render_results_transcript(self) -> None:
+        if not hasattr(self, "results_view"):
+            return
+        theme = self.theme
+        pkg = self._last_package
+        if pkg is not None and not pkg.transcript:
+            self.results_view.setHtml(
+                f"<div style='color:{theme.muted};'>"
+                f"{_escape(tr(self.ui_lang, 'mini_record_only_hint'))}</div>")
+            return
+        if not self._transcript_entries:
+            self.results_view.setHtml(
+                f"<div style='color:{theme.muted};'>"
+                f"{_escape(tr(self.ui_lang, 'results_empty'))}</div>")
+            return
+        trans_sz = self.trans_font_size
+        orig_sz = self.orig_font_size
+        trans_col = self.effective_trans_color
+        orig_col = self.effective_orig_color
+        blocks = []
+        for entry in self._transcript_entries:
+            stamp = _escape(entry.get("time_str", ""))
+            orig = entry.get("original", "").strip()
+            trans = entry.get("translated", "").strip()
+            parts = [
+                f"<div style='color:{theme.accent}; font-size:9pt; font-weight:700;"
+                f" margin-bottom:2px; font-family:{FONT_STACK_CSS};'>[{stamp}]</div>"
+            ]
+            if trans:
+                parts.append(
+                    f"<div style='color:{trans_col}; font-size:{trans_sz}pt;"
+                    f" font-weight:700; line-height:1.45; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(trans)}</div>"
+                )
+            if orig:
+                parts.append(
+                    f"<div style='color:{orig_col}; font-size:{orig_sz}pt;"
+                    f" line-height:1.45; margin-top:3px; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(orig)}</div>"
+                )
+            blocks.append(
+                f"<div style='margin:4px 0 8px 0;'>"
+                + "".join(parts)
+                + "</div>"
+                + f"<hr style='background-color:{theme.border}; border:0; height:1px;'/>"
+            )
+        self.results_view.setHtml("".join(blocks))
+
+    def _minutes_html(self, text: str) -> str:
+        theme = self.theme
+        body_sz = self.trans_font_size
+        head_sz = body_sz + 1
+        # Strip complete HTML comment blocks (including multi-line error notes).
+        cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+        blocks = []
+        for line in cleaned.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("<!--") or stripped.endswith("-->"):
+                continue
+            if stripped.startswith("#"):
+                heading = stripped.lstrip("#").strip()
+                blocks.append(
+                    f"<div style='color:{theme.accent}; font-size:{head_sz}pt;"
+                    f" font-weight:700; margin:12px 0 4px;"
+                    f" font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(heading)}</div>")
+            elif stripped.startswith(("- ", "* ")):
+                blocks.append(
+                    f"<div style='color:{self.effective_trans_color};"
+                    f" font-size:{body_sz}pt; line-height:1.5; margin:2px 0 2px 14px;"
+                    f" font-family:{FONT_STACK_CSS};'>"
+                    f"• {_escape(stripped[2:])}</div>")
+            else:
+                blocks.append(
+                    f"<div style='color:{theme.text}; font-size:{body_sz}pt;"
+                    f" line-height:1.5; font-family:{FONT_STACK_CSS};'>"
+                    f"{_escape(stripped)}</div>")
+        return "".join(blocks)
+
+    def _show_results(self, outputs, generating: bool) -> None:
+        lang, theme = self.ui_lang, self.theme
+        pkg = self._last_package
+        self._refresh_results_header()
+        self._render_results_transcript()
+
+        if pkg is not None and not pkg.transcript:
+            self.minutes_title_label.setText(tr(lang, "minutes_none_title"))
+            self.minutes_badge.setText("")
+            self.minutes_view.setHtml(
+                f"<div style='color:{theme.muted};'>"
+                f"{_escape(tr(lang, 'minutes_none_pkg1'))}</div>")
+        elif generating:
+            self.minutes_title_label.setText(tr(lang, "minutes_title"))
+            self.minutes_badge.setText(tr(lang, "minutes_generating"))
+            self.minutes_badge.setStyleSheet(
+                f"background-color: {theme.surface_alt}; color: {theme.accent};"
+                " border-radius: 10px; padding: 2px 10px; font-weight: 700;")
+            self.minutes_view.setHtml(
+                f"<div style='color:{theme.muted};'>"
+                f"{_escape(tr(lang, 'status_generating_minutes', provider=PROVIDER_NAME_MAP.get(self.provider, self.provider)))}</div>")
+        elif outputs is not None and outputs.summary_path is not None:
+            is_ai = outputs.minutes_source == "ai"
+            self.minutes_title_label.setText(
+                tr(lang, "minutes_title" if is_ai else "minutes_local_title"))
+            self.minutes_badge.setText(
+                tr(lang, "minutes_ai_badge" if is_ai else "minutes_local_badge"))
+            badge_bg = theme.surface_alt if is_ai else theme.warn_bg
+            badge_fg = theme.accent if is_ai else theme.warn_text
+            self.minutes_badge.setStyleSheet(
+                f"background-color: {badge_bg}; color: {badge_fg};"
+                " border-radius: 10px; padding: 2px 10px; font-weight: 700;")
+            try:
+                text = outputs.summary_path.read_text(encoding="utf-8")
+            except Exception:
+                text = ""
+            # Drop the file's own title line; the pane header carries it.
+            lines = [ln for ln in text.splitlines()
+                     if not ln.startswith("# AI Meeting Minutes")
+                     and not ln.startswith("# Local Key-Points")]
+            self.minutes_view.setHtml(self._minutes_html("\n".join(lines)))
+        else:
+            self.minutes_title_label.setText(tr(lang, "minutes_title"))
+            self.minutes_badge.setText("")
+            self.minutes_view.clear()
+
+        has_transcript = bool(self._transcript_entries)
+        has_minutes = bool(outputs is not None and outputs.summary_path)
+        has_audio = bool(outputs is not None and outputs.audio_paths)
+        self.export_transcript_btn.setEnabled(has_transcript)
+        self.export_minutes_btn.setEnabled(has_minutes)
+        self.export_audio_btn.setEnabled(has_audio)
+        if generating:
+            self.results_status.setText(tr(lang, "minutes_generating"))
+        elif outputs is not None:
+            self.results_status.setText(
+                tr(lang, "status_saved", folder=str(outputs.directory)))
+        else:
+            self.results_status.setText("")
+
+    def _discard_and_back(self) -> None:
+        lang = self.ui_lang
+        box = QMessageBox(self)
+        if self._pinned:
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr(lang, "discard_confirm_title"))
+        box.setText(tr(lang, "discard_confirm_msg"))
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+        )
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        # Delete saved session directory and autosave transcript file from disk.
+        if self._last_outputs is not None and self._last_outputs.directory:
+            try:
+                shutil.rmtree(self._last_outputs.directory, ignore_errors=True)
+            except Exception:
+                pass
+        elif self._session_dir is not None and self._session_dir.exists():
+            try:
+                shutil.rmtree(self._session_dir, ignore_errors=True)
+            except Exception:
+                pass
+        if self._autosave_path is not None and self._autosave_path.exists():
+            try:
+                self._autosave_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        self._clear_and_back()
+        self.setup_status.setText(tr(lang, "status_discarded"))
+
+    def _clear_and_back(self) -> None:
+        self._transcript_entries = []
+        self._current_orig_buf = ""
+        self._current_trans_buf = ""
         self._autosave_path = None
         self._session_start_time = None
-        self._session_in_tokens = 0
-        self._session_out_tokens = 0
-        self._session_requests = 0
-        self._update_token_badge()
-        self.subtitle_view.clear()
+        self._last_outputs = None
+        self._last_package = None
+        self.results_view.clear()
+        self.minutes_view.clear()
+        self._show_page(self.PAGE_SETUP)
 
+    # -------------------------------------------------------------- export
     def _collect_entries_for_export(self) -> list[dict]:
         entries = list(self._transcript_entries)
         if self._current_orig_buf.strip() or self._current_trans_buf.strip():
             now = datetime.now()
             offset = (
                 (now - self._session_start_time).total_seconds()
-                if self._session_start_time
-                else 0.0
+                if self._session_start_time else 0.0
             )
-            entries.append(
-                {
-                    "time_str": now.strftime("%H:%M:%S"),
-                    "offset_sec": max(0.0, offset),
-                    "original": self._current_orig_buf.strip(),
-                    "translated": self._current_trans_buf.strip(),
-                }
-            )
+            entries.append({
+                "time_str": now.strftime("%H:%M:%S"),
+                "offset_sec": max(0.0, offset),
+                "original": self._current_orig_buf.strip(),
+                "translated": self._current_trans_buf.strip(),
+            })
         return entries
 
     @staticmethod
@@ -1940,22 +2231,26 @@ class SubtitleOverlayWindow(QWidget):
                 start_sec = entry["offset_sec"]
                 end_sec = (
                     entries[idx]["offset_sec"]
-                    if idx < len(entries) and entries[idx]["offset_sec"] > start_sec
+                    if idx < len(entries)
+                    and entries[idx]["offset_sec"] > start_sec
                     else start_sec + 3.0
                 )
-                lines = [
-                    str(idx),
-                    f"{self._fmt_srt_time(start_sec)} --> {self._fmt_srt_time(end_sec)}",
-                ]
+                lines = [str(idx),
+                         f"{self._fmt_srt_time(start_sec)} --> "
+                         f"{self._fmt_srt_time(end_sec)}"]
                 if entry["original"]:
                     lines.append(entry["original"])
                 if entry["translated"]:
                     lines.append(entry["translated"])
                 blocks.append("\n".join(lines))
             return "\n\n".join(blocks) + "\n"
-
+        start_str = (
+            self._session_start_time.strftime("%Y-%m-%d %H:%M:%S")
+            if self._session_start_time
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
         if ext == ".txt":
-            blocks = []
+            blocks = [f"{tr(lang, 'md_time')}: {start_str}"]
             for entry in entries:
                 lines = [f"[{entry['time_str']}]"]
                 if entry["original"]:
@@ -1964,17 +2259,12 @@ class SubtitleOverlayWindow(QWidget):
                     lines.append(f"{tr(lang, 'md_trans')}: {entry['translated']}")
                 blocks.append("\n".join(lines))
             return "\n\n".join(blocks) + "\n"
-
-        start_str = (
-            self._session_start_time.strftime("%Y-%m-%d %H:%M:%S")
-            if self._session_start_time
-            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        )
         header = (
             f"{tr(lang, 'md_title')}\n\n"
             f"- {tr(lang, 'md_time')}: {start_str}\n"
             f"- {tr(lang, 'md_target_lang')}: {self.lang_combo.currentText()}\n"
-            f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)} ({self.model})\n"
+            f"- Provider: {PROVIDER_NAME_MAP.get(self.provider, self.provider)}"
+            f" ({self.model})\n"
             f"- {tr(lang, 'md_total_lines')}: {len(entries)}\n\n---\n\n"
         )
         blocks = []
@@ -1983,311 +2273,187 @@ class SubtitleOverlayWindow(QWidget):
             if entry["original"]:
                 lines.append(f"- **{tr(lang, 'md_orig')}**: {entry['original']}")
             if entry["translated"]:
-                lines.append(f"- **{tr(lang, 'md_trans')}**: {entry['translated']}")
+                lines.append(
+                    f"- **{tr(lang, 'md_trans')}**: {entry['translated']}")
             blocks.append("\n".join(lines))
         return header + "\n\n".join(blocks) + "\n"
+
+    def _export_stamp(self) -> str:
+        dt = self._session_start_time or datetime.now()
+        return dt.strftime("%Y%m%d_%H%M%S")
+
+    @staticmethod
+    def _ensure_timestamp_path(path: Path, stamp: str) -> Path:
+        """Ensure every exported filename includes a YYYYMMDD_HHMMSS date+time stamp."""
+        if re.search(r"\d{8}[_-]\d{4,6}", path.stem):
+            return path
+        return path.with_name(f"{path.stem}_{stamp}{path.suffix}")
 
     def _export_transcript(self) -> None:
         lang = self.ui_lang
         entries = self._collect_entries_for_export()
         if not entries:
-            msg = QMessageBox(self)
-            msg.setWindowFlags(msg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-            msg.setIcon(QMessageBox.Icon.Information)
-            msg.setWindowTitle(tr(lang, "no_transcript_title"))
-            msg.setText(tr(lang, "no_transcript_msg"))
-            msg.exec()
+            QMessageBox.information(
+                self, tr(lang, "no_transcript_title"),
+                tr(lang, "no_transcript_msg"))
             return
-
         TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        default_name = TRANSCRIPTS_DIR / f"transcript_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+        stamp = self._export_stamp()
+        default_name = TRANSCRIPTS_DIR / f"transcript_{stamp}.md"
         file_path, selected_filter = QFileDialog.getSaveFileName(
-            self,
-            tr(lang, "export_dialog_title"),
-            str(default_name),
-            tr(lang, "export_filters"),
-        )
+            self, tr(lang, "export_dialog_title"), str(default_name),
+            tr(lang, "export_filters"))
         if not file_path:
             return
-
         path = Path(file_path)
         ext = path.suffix.lower()
         if ext not in {".md", ".txt", ".srt"}:
-            if ".srt" in selected_filter:
-                ext = ".srt"
-            elif ".txt" in selected_filter:
-                ext = ".txt"
-            else:
-                ext = ".md"
+            ext = (".srt" if ".srt" in selected_filter
+                   else ".txt" if ".txt" in selected_filter else ".md")
             path = path.with_suffix(ext)
+        path = self._ensure_timestamp_path(path, stamp)
+        path.write_text(self._format_export_content(entries, ext),
+                        encoding="utf-8")
+        self.results_status.setText(
+            tr(lang, "status_exported", filename=path.name))
 
-        content = self._format_export_content(entries, ext)
-        path.write_text(content, encoding="utf-8")
-        self.status_label.setStyleSheet("color: #7ee787; font-size: 11px;")
-        self.status_label.setText(tr(lang, "status_exported", filename=path.name))
-
-    def _open_settings(self) -> None:
-        current_source = (
-            ("process", self.target_pid, self.target_app_name)
-            if self.target_pid is not None
-            else ("device", self.device_index, "")
-        )
-        dlg = SettingsDialog(
-            self,
-            ui_lang=self.ui_lang,
-            provider=self.provider,
-            model=self.model,
-            api_keys=self.api_keys,
-            glossary=self.glossary,
-            selected_source=current_source,
-            font_size=self.font_size,
-            theme=self.theme,
-            usage_tracker=self.usage_tracker,
-            cost_currency=self.cost_currency,
-        )
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.ui_lang = dlg.ui_lang_combo.currentData() or "en"
-            self.theme = dlg.theme_combo.currentData() or DEFAULT_THEME
-            self.cost_currency = dlg.currency_combo.currentData() or DEFAULT_CURRENCY
-            self.provider = dlg.provider_combo.currentData() or "gemini"
-            self.model = dlg.model_combo.currentData() or DEFAULT_MODEL_BY_PROVIDER[self.provider]
-            self.glossary = dlg.glossary_input.toPlainText().strip()
-            src_mode, src_id, src_name = dlg.device_combo.currentData() or ("device", None, "")
-            if src_mode == "process":
-                self.target_pid = src_id
-                self.target_app_name = src_name
-                self.device_index = None
+    def _export_minutes(self) -> None:
+        lang = self.ui_lang
+        outputs = self._last_outputs
+        if outputs is None or outputs.summary_path is None:
+            QMessageBox.information(
+                self, tr(lang, "export_minutes_title"),
+                tr(lang, "no_minutes_msg"))
+            return
+        stamp = self._export_stamp()
+        default_path = outputs.summary_path.parent / f"minutes_{stamp}.md"
+        file_path, selected_filter = QFileDialog.getSaveFileName(
+            self, tr(lang, "export_minutes_title"),
+            str(default_path),
+            "Markdown (*.md);;Plain Text (*.txt)")
+        if not file_path:
+            return
+        dest = Path(file_path)
+        if dest.suffix.lower() not in {".md", ".txt"}:
+            dest = dest.with_suffix(".txt" if ".txt" in selected_filter else ".md")
+        dest = self._ensure_timestamp_path(dest, stamp)
+        content = outputs.summary_path.read_text(encoding="utf-8")
+        dt_str = (self._session_start_time or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+        if dt_str not in content:
+            stamp_line = f"- {tr(lang, 'md_time')}: {dt_str}"
+            lines = content.splitlines()
+            if lines and lines[0].startswith("#"):
+                lines.insert(1, "")
+                lines.insert(2, stamp_line)
+                content = "\n".join(lines) + "\n"
             else:
-                self.target_pid = None
-                self.target_app_name = ""
-                self.device_index = src_id
-            self.font_size = dlg.font_spin.value()
-            self.subtitle_view.setFont(QFont("Microsoft JhengHei UI", self.font_size))
+                content = f"{stamp_line}\n\n{content}"
+        dest.write_text(content, encoding="utf-8")
+        self.results_status.setText(
+            tr(lang, "status_exported", filename=dest.name))
 
-            updated_keys = dlg.get_api_keys()
-            try:
-                if not ENV_PATH.exists():
-                    ENV_PATH.touch()
-                set_key(str(ENV_PATH), "UI_LANGUAGE", self.ui_lang)
-                set_key(str(ENV_PATH), "UI_THEME", self.theme)
-                set_key(str(ENV_PATH), "COST_CURRENCY", self.cost_currency)
-                set_key(str(ENV_PATH), "AI_PROVIDER", self.provider)
-                for pid, env_var in PROVIDER_ENV_MAP.items():
-                    val = updated_keys.get(pid, "").strip()
-                    if val != self.api_keys.get(pid, ""):
-                        self.api_keys[pid] = val
-                        if val:
-                            set_key(str(ENV_PATH), env_var, val)
-            except Exception as exc:
-                QMessageBox.warning(
-                    self,
-                    tr(self.ui_lang, "save_error_title"),
-                    tr(self.ui_lang, "save_error_msg", err=exc),
-                )
-
-            self._apply_theme()
-            self._apply_ui_language()
-
-            if self._is_running:
-                self._stop_translation()
-                self._start_translation()
-
-    def _render_subtitles(self) -> None:
-        if self.theme == "neon-noir":
-            raw_turns: list[tuple[str, str]] = [
-                (e["original"], e["translated"]) for e in self._transcript_entries[-20:]
-            ]
-            if self._current_orig_buf or self._current_trans_buf:
-                raw_turns.append((self._current_orig_buf, self._current_trans_buf))
-            blocks = [
-                self._format_block(orig, trans, is_latest=(idx == len(raw_turns) - 1))
-                for idx, (orig, trans) in enumerate(raw_turns)
-            ]
-            divider = (
-                "<hr width='100%' size='1' "
-                "style='background-color:#15445c; margin-top:8px; margin-bottom:8px;' />"
-            )
-            self.subtitle_view.setHtml(divider.join(blocks))
-        else:
-            blocks = list(self._history_html[-20:])
-            if self._current_orig_buf or self._current_trans_buf:
-                blocks.append(self._format_block(self._current_orig_buf, self._current_trans_buf))
-            self.subtitle_view.setHtml("".join(blocks))
-        sb = self.subtitle_view.verticalScrollBar()
-        sb.setValue(sb.maximum())
-
-    def _format_block(self, orig: str, trans: str, is_latest: bool = True) -> str:
-        sz = self.font_size
-        orig_tag = tr(self.ui_lang, "orig_tag")
-        trans_tag = tr(self.ui_lang, "trans_tag")
-        if self.theme == "neon-noir":
-            orig_color = "#7bf0ff" if is_latest else "#56c6db"
-            trans_color = "#fde047" if is_latest else "#e8cb4a"
-            orig_tag_bg = "#0c2b3a" if is_latest else "#0a212e"
-            trans_tag_bg = "#321028" if is_latest else "#260d1f"
-            left_bar_color = "#00f0ff" if is_latest else "#1c5a70"
-
-            inner_lines: list[str] = []
-            if orig.strip():
-                inner_lines.append(
-                    f"<p style='margin:0px; color:{orig_color}; font-size:{sz}px; font-weight:600; line-height:135%;'>"
-                    f"<span style='color:#00f0ff; background-color:{orig_tag_bg}; font-weight:700;'> {orig_tag} </span> "
-                    f"{self._escape(orig.strip())}</p>"
-                )
-            if trans.strip():
-                top_margin = "5px" if inner_lines else "0px"
-                inner_lines.append(
-                    f"<p style='margin-top:{top_margin}; margin-bottom:0px; color:{trans_color}; font-size:{sz}px; font-weight:700; line-height:135%;'>"
-                    f"<span style='color:#ff5ca8; background-color:{trans_tag_bg}; font-weight:700;'> {trans_tag} </span> "
-                    f"{self._escape(trans.strip())}</p>"
-                )
-            return (
-                "<table width='100%' cellspacing='0' cellpadding='0' border='0'>"
-                "<tr>"
-                f"<td width='3' bgcolor='{left_bar_color}'></td>"
-                "<td style='padding-left:10px; padding-top:2px; padding-bottom:2px;'>"
-                f"{''.join(inner_lines)}"
-                "</td>"
-                "</tr>"
-                "</table>"
-            )
-
-        if self.theme == "light":
-            border_color = "rgba(15,23,42,0.12)"
-            orig_color, orig_tag_color = "#0369a1", "#0284c7"
-            trans_color, trans_tag_color = "#b45309", "#d97706"
-        else:
-            border_color = "rgba(255,255,255,0.10)"
-            orig_color, orig_tag_color = "#7dd3fc", "#38bdf8"
-            trans_color, trans_tag_color = "#fde047", "#facc15"
-
-        parts = [
-            f"<div style='margin-bottom:10px; padding-bottom:6px; border-bottom:1px solid {border_color};'>"
-        ]
-        if orig.strip():
-            parts.append(
-                f"<div style='color:{orig_color}; font-size:{sz}px; font-weight:600; line-height:1.4;'>"
-                f"<span style='color:{orig_tag_color}; font-weight:700;'>{orig_tag}</span> {self._escape(orig.strip())}</div>"
-            )
-        if trans.strip():
-            parts.append(
-                f"<div style='color:{trans_color}; font-size:{sz}px; font-weight:700; line-height:1.4; margin-top:2px;'>"
-                f"<span style='color:{trans_tag_color};'>{trans_tag}</span> {self._escape(trans.strip())}</div>"
-            )
-        parts.append("</div>")
-        return "".join(parts)
-
-    @staticmethod
-    def _escape(text: str) -> str:
-        return (
-            text.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\n", "<br>")
-        )
-
-    SENTENCE_ENDINGS = ("。", "！", "？", ".", "!", "?", "；", ";")
-    SEGMENT_SOFT_LIMIT_SEC = 12.0
-    SEGMENT_HARD_LIMIT_SEC = 20.0
-
-    def _mark_segment_active(self) -> None:
-        if self._segment_start_time is None:
-            self._segment_start_time = time.monotonic()
-
-    def _check_segment_timeout(self) -> None:
-        if self._segment_start_time is None:
+    def _export_audio(self) -> None:
+        lang = self.ui_lang
+        outputs = self._last_outputs
+        if outputs is None or not outputs.audio_paths:
+            QMessageBox.information(
+                self, tr(lang, "export_audio_title"),
+                tr(lang, "no_audio_msg"))
             return
-        if not self._current_orig_buf.strip() and not self._current_trans_buf.strip():
-            self._segment_start_time = None
+        dest = QFileDialog.getExistingDirectory(
+            self, tr(lang, "export_audio_title"), str(outputs.directory))
+        if not dest:
             return
+        stamp = self._export_stamp()
+        dest_dir = Path(dest)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        copied: list[Path] = []
+        for track, src in outputs.audio_paths.items():
+            src_path = Path(src)
+            if not src_path.exists():
+                continue
+            suffix = "" if track == "mixed" else f"_{track}"
+            dst_path = dest_dir / f"audio_{stamp}{suffix}{src_path.suffix}"
+            if src_path.resolve() != dst_path.resolve():
+                shutil.copy2(src_path, dst_path)
+            copied.append(dst_path)
+        self.results_status.setText(tr(
+            lang, "status_saved",
+            folder=dest if copied else str(outputs.directory)))
 
-        elapsed = time.monotonic() - self._segment_start_time
-        if elapsed >= self.SEGMENT_HARD_LIMIT_SEC:
-            self._flush_current_turn()
-        elif elapsed >= self.SEGMENT_SOFT_LIMIT_SEC:
-            trans_tail = self._current_trans_buf.rstrip()
-            orig_tail = self._current_orig_buf.rstrip()
-            if trans_tail.endswith(self.SENTENCE_ENDINGS) or orig_tail.endswith(self.SENTENCE_ENDINGS):
-                self._flush_current_turn()
+    # -------------------------------------------------------------- window
+    def _edges_at(self, pos: QPoint) -> str:
+        if self.isMaximized():
+            return ""
+        m = self._RESIZE_MARGIN
+        edges = ""
+        if pos.y() <= m:
+            edges += "T"
+        elif pos.y() >= self.height() - m:
+            edges += "B"
+        if pos.x() <= m:
+            edges += "L"
+        elif pos.x() >= self.width() - m:
+            edges += "R"
+        return edges
 
-    def _handle_original(self, text: str) -> None:
-        self._mark_segment_active()
-        self._current_orig_buf += text
-        self._render_subtitles()
-        self._check_segment_timeout()
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.container and event.type() == QEvent.Type.MouseMove:
+            if not self._resize_edges and not self._drag_pos:
+                pos = self.mapFromGlobal(QCursor.pos())
+                self._update_cursor_for_edges(self._edges_at(pos))
+        elif obj is self.container and event.type() == QEvent.Type.Leave:
+            if not self._resize_edges:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+        return super().eventFilter(obj, event)
 
-    def _handle_translated(self, text: str) -> None:
-        self._mark_segment_active()
-        self._current_trans_buf += text
-        self._render_subtitles()
-        self._check_segment_timeout()
-
-    def _flush_current_turn(self) -> None:
-        orig = self._current_orig_buf.strip()
-        trans = self._current_trans_buf.strip()
-        self._segment_start_time = None
-        if orig or trans:
-            now = datetime.now()
-            offset = (
-                (now - self._session_start_time).total_seconds()
-                if self._session_start_time
-                else 0.0
-            )
-            entry = {
-                "time_str": now.strftime("%H:%M:%S"),
-                "offset_sec": max(0.0, offset),
-                "original": orig,
-                "translated": trans,
-            }
-            self._transcript_entries.append(entry)
-            self._append_autosave(entry)
-            self._history_html.append(self._format_block(orig, trans))
-            self._current_orig_buf = ""
-            self._current_trans_buf = ""
-            self._render_subtitles()
-
-    def _handle_turn_complete(self) -> None:
-        self._flush_current_turn()
-
-    def _handle_status(self, msg: str) -> None:
-        if self.theme == "neon-noir":
-            self.status_label.setStyleSheet(
-                "color: #9ac6df; font-size: 11px; font-weight: 600; background: transparent; border: none;"
-            )
+    def _update_cursor_for_edges(self, edges: str) -> None:
+        if edges in ("TL", "BR"):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif edges in ("TR", "BL"):
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        elif edges in ("L", "R"):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif edges in ("T", "B"):
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
         else:
-            status_color = "#475569" if self.theme == "light" else "#8e96a8"
-            self.status_label.setStyleSheet(f"color: {status_color}; font-size: 11px;")
-        self.status_label.setText(msg)
-
-    def _handle_error(self, msg: str) -> None:
-        if self.theme == "neon-noir":
-            err_color = "#ff5ca8"
-        elif self.theme == "light":
-            err_color = "#dc2626"
-        else:
-            err_color = "#ff7b7b"
-        self.status_label.setStyleSheet(f"color: {err_color}; font-size: 11px;")
-        self.status_label.setText(msg)
-
-    def _handle_usage(self, input_tokens: int, output_tokens: int, requests: int) -> None:
-        self._session_in_tokens += max(0, int(input_tokens))
-        self._session_out_tokens += max(0, int(output_tokens))
-        self._session_requests += max(0, int(requests))
-        self._update_token_badge()
-        self.usage_tracker.record(
-            self.provider,
-            self.model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            requests=requests,
-        )
+            self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and not self.isMaximized():
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            pos = event.position().toPoint()
+            edges = self._edges_at(pos)
+            if edges:
+                self._resize_edges = edges
+                self._resize_origin_pos = event.globalPosition().toPoint()
+                self._resize_origin_geom = QRect(self.geometry())
+                self._drag_pos = None
+                event.accept()
+                return
+            self._resize_edges = ""
+            self._drag_pos = (
+                event.globalPosition().toPoint()
+                - self.frameGeometry().topLeft())
             event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._resize_edges and self._resize_origin_pos and self._resize_origin_geom:
+            delta = event.globalPosition().toPoint() - self._resize_origin_pos
+            g = QRect(self._resize_origin_geom)
+            min_w, min_h = self.minimumWidth(), self.minimumHeight()
+            if "L" in self._resize_edges:
+                new_left = min(g.right() - min_w + 1, g.left() + delta.x())
+                g.setLeft(new_left)
+            if "R" in self._resize_edges:
+                g.setWidth(max(min_w, g.width() + delta.x()))
+            if "T" in self._resize_edges:
+                new_top = min(g.bottom() - min_h + 1, g.top() + delta.y())
+                g.setTop(new_top)
+            if "B" in self._resize_edges:
+                g.setHeight(max(min_h, g.height() + delta.y()))
+            self.setGeometry(g)
+            event.accept()
+            return
         if (
             self._drag_pos is not None
             and not self.isMaximized()
@@ -2295,11 +2461,24 @@ class SubtitleOverlayWindow(QWidget):
         ):
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
+            return
+        if not event.buttons():
+            self._update_cursor_for_edges(self._edges_at(event.position().toPoint()))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._drag_pos = None
+        self._resize_edges = ""
+        self._resize_origin_pos = None
+        self._resize_origin_geom = None
         event.accept()
 
     def closeEvent(self, event) -> None:
-        self._stop_translation()
+        if (
+            event.spontaneous()
+            and self.pages.currentIndex() in (self.PAGE_MINI, self.PAGE_RESULTS)
+        ):
+            event.ignore()
+            self._close_subpage_to_setup()
+            return
+        self._stop_translation(finalize=False)
         super().closeEvent(event)

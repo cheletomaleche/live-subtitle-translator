@@ -35,6 +35,8 @@ jobs:
           pyinstaller --noconfirm --windowed --onefile `
             --name "LiveMeetingTranslator" `
             --collect-data zhconv `
+            --hidden-import process_loopback_windows `
+            --hidden-import audio_levels `
             --exclude-module numpy `
             --exclude-module scipy `
             --exclude-module pandas `
