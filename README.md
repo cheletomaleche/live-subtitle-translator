@@ -61,6 +61,14 @@ Switch UI language, translation target, AI provider/model, mute-proof app audio 
    - **`live-subtitle-translator-v1.5.6-package.zip`** — portable package with one-click `start_translator.bat`.
 2. Double-click `LiveMeetingTranslator.exe` (or unzip and double-click `start_translator.bat`), then follow **Step 3** below to enter your API key.
 
+> [!NOTE]
+> **Windows SmartScreen ("Windows protected your PC" / "Unknown publisher")**
+> Because `LiveMeetingTranslator.exe` is an unsigned open-source build compiled publicly via [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions), Windows Defender SmartScreen will warn on first launch. To continue running:
+> 1. Click **More info** (其他資訊) on the warning popup.
+> 2. Click **Run anyway** (仍要執行).
+>
+> *(Alternatively, right-click `LiveMeetingTranslator.exe` → **Properties** → check **Unblock** → **OK**, or run directly from the readable Python source in the `.zip` package.)*
+
 #### Option B: Run from Python Source
 
 #### 1. Setup Environment
@@ -102,6 +110,12 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
 - **v1.3.0 (2026-12-22)** — Package edition: five session packages (record / transcript / translation combinations); recording privacy reminder on every recording start for packages 1/2/3, none for 4/5; dual-track time-aligned recording (remote + microphone + mixed WAV); live transcript/translation plus final transcript, local extractive summary, and end-of-session choice of text/audio/summary; LINE/WhatsApp/Telegram/Muse added as per-app capture candidates (step-by-step verification on Windows still pending — sales copy does not promise unverified capture).
 
 ### Troubleshooting
+
+#### "Windows protected your PC" (SmartScreen warning) when opening `LiveMeetingTranslator.exe`
+This open-source executable is built transparently by GitHub Actions without a paid commercial Code Signing Certificate, so Windows displays **Publisher: Unknown publisher** on first launch:
+1. Click **More info** → **Run anyway** to proceed.
+2. To unblock permanently before launching: right-click `LiveMeetingTranslator.exe` → **Properties** → check **Unblock** at the bottom → **OK**.
+3. Prefer not to run an unsigned `.exe`? Download the portable `.zip` or clone the repository and inspect/run the Python source via `start_translator.bat`.
 
 #### No subtitles appear when playing YouTube / browser / meeting audio
 1. **Windows Master Mute is ON (🔇)**: since v1.5.2 auto mode prefers per-app Process Loopback (pre-volume), so muted output still captures when a known call app (Muse / LINE / WhatsApp / Telegram / ...) is running. Only the system-loopback fallback is post-volume and hears silence when muted; if the status line says "System loopback · volume-dependent", unmute, raise the volume, or pick a 🎯 app in **⚙ Settings → Audio Source**. Long total silence shows a hint in the mini window.
@@ -164,6 +178,14 @@ Double-click **`start_translator.bat`** in File Explorer (launches without a ter
    - **`live-subtitle-translator-v1.5.6-package.zip`** — 可攜安裝壓縮包（解壓後雙擊 `start_translator.bat` 一鍵啟動）。
 2. 啟動後依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
 
+> [!NOTE]
+> **Windows SmartScreen 警告（「Windows 已保護您的電腦」／「不明的發行者」）**
+> 由於 `LiveMeetingTranslator.exe` 是透過 [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions) 公開編譯的開源執行檔，未購買付費商業程式碼簽章憑證，首次執行時 Windows 會跳出保護提示。請依以下步驟繼續執行：
+> 1. 在藍色警告視窗中點擊 **「其他資訊」（More info）**。
+> 2. 點擊下方出現的 **「仍要執行」（Run anyway）** 即可正常開啟。
+>
+> *（若希望永久解除提示：對 `LiveMeetingTranslator.exe` 按右鍵 → **內容** → 勾選最下方的 **解除封鎖** → **確定**；或改用可攜 `.zip` 原始碼版直接執行 `start_translator.bat`。）*
+
 #### 方式 B：從 Python 原始碼執行
 
 #### 1. 建立 Python 環境
@@ -190,6 +212,12 @@ python -m venv .venv
 5. 點擊 **▶ 開始** 即可開始擷取系統音訊並顯示即時雙語字幕。
 
 ### 常見問題與排除（Troubleshooting）
+
+#### 執行 `LiveMeetingTranslator.exe` 時出現「Windows 已保護您的電腦」（SmartScreen 警告）
+本工具為公開原始碼、由 GitHub Actions 自動編譯上架，未購買付費商業程式碼簽章（Code Signing Certificate），因此 Windows 首次啟動會顯示「不明的發行者」：
+1. 點擊警告畫面上的 **「其他資訊」（More info）** → **「仍要執行」（Run anyway）** 即可繼續執行。
+2. 或於啟動前對 `LiveMeetingTranslator.exe` 按右鍵 → **內容** → 勾選底部的 **解除封鎖（Unblock）** → **確定**。
+3. 若不希望執行未簽章 `.exe`，可直接下載可攜 `.zip` 壓縮包或 `git clone`，自行檢視 Python 原始碼並雙擊 `start_translator.bat` 執行。
 
 #### 播放 YouTube / 瀏覽器 / 會議聲音時沒有出現字幕
 1. **Windows 系統主喇叭處於靜音（🔇）**：v1.5.2 起自動模式優先指定程式 Process Loopback（音量前訊號），已知通話程式（Muse／LINE／WhatsApp／Telegram 等）執行中時靜音也抓得到。只有系統 loopback 備援是音量後訊號、靜音即全零；狀態列若顯示「System loopback · volume-dependent」，請解除靜音／調高音量，或到 **⚙ 設定 → 擷取音訊來源** 改選 🎯 指定程式。長時間全靜音小窗會跳提示。
