@@ -108,7 +108,7 @@ from translators import (
 )
 from usage_stats import UsageStats, estimate_tokens, format_usage_line
 
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.5.7"
 
 BASE_DIR = (
     Path(sys.executable).resolve().parent
@@ -597,8 +597,11 @@ class TokenDashboardDialog(QDialog):
     """Token usage dashboard (preview 4): counts only, never money."""
 
     def __init__(self, parent: QWidget, *, lang: str, theme: Theme,
-                 aggregate: dict) -> None:
+                 aggregate: dict, on_reset=None) -> None:
         super().__init__(parent)
+        self._lang = lang
+        self._theme = theme
+        self._on_reset = on_reset
         flags = (
             self.windowFlags()
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -621,6 +624,45 @@ class TokenDashboardDialog(QDialog):
         subtitle.setObjectName("muted")
         layout.addWidget(subtitle)
 
+        self._body_container = QWidget()
+        self._body_layout = QVBoxLayout(self._body_container)
+        self._body_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._body_container)
+
+        no_money = QLabel(tr(lang, "token_no_money"))
+        no_money.setWordWrap(True)
+        no_money.setObjectName("muted")
+        layout.addWidget(no_money)
+
+        footer = QHBoxLayout()
+        self.reset_btn = QPushButton(tr(lang, "token_reset_btn"))
+        self.reset_btn.setObjectName("danger_outline")
+        self.reset_btn.clicked.connect(self._handle_reset)
+        if on_reset is None:
+            self.reset_btn.setVisible(False)
+        footer.addWidget(self.reset_btn)
+        footer.addStretch()
+        close_btn = QPushButton(tr(lang, "close_plain"))
+        close_btn.setObjectName("primary")
+        close_btn.clicked.connect(self.accept)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        self._render_body(aggregate)
+
+    def _clear_layout(self, lay) -> None:
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
+
+    def _render_body(self, aggregate: dict) -> None:
+        lang, theme = self._lang, self._theme
+        self._clear_layout(self._body_layout)
+
         cards = QHBoxLayout()
         for key in ("session", "today", "total"):
             bucket = aggregate.get(key, {})
@@ -639,37 +681,51 @@ class TokenDashboardDialog(QDialog):
                               n=f"{int(bucket.get('calls') or 0):,}"))
             card_layout.addWidget(calls)
             cards.addWidget(card, 1)
-        layout.addLayout(cards)
+        self._body_layout.addLayout(cards)
 
-        if not aggregate.get("total", {}).get("calls"):
+        total_calls = int(aggregate.get("total", {}).get("calls") or 0)
+        total_in = int(aggregate.get("total", {}).get("input_tokens") or 0)
+        total_out = int(aggregate.get("total", {}).get("output_tokens") or 0)
+        has_any = bool(total_calls or total_in or total_out)
+        self.reset_btn.setEnabled(has_any)
+
+        if not has_any:
             empty = QLabel(tr(lang, "token_empty"))
             empty.setObjectName("muted")
-            layout.addWidget(empty)
+            self._body_layout.addWidget(empty)
 
         feature_names = {
             "transcript": tr(lang, "feat_transcript"),
             "translation": tr(lang, "feat_translation"),
             "minutes": tr(lang, "minutes_title"),
         }
-        self._add_section(layout, lang, theme, "token_by_feature",
+        self._add_section(self._body_layout, lang, theme, "token_by_feature",
                           aggregate.get("by_feature", {}), feature_names)
-        self._add_section(layout, lang, theme, "token_by_model",
+        self._add_section(self._body_layout, lang, theme, "token_by_model",
                           aggregate.get("by_model", {}), {})
 
         if aggregate.get("has_estimated"):
             note = QLabel(tr(lang, "token_estimated_note"))
             note.setWordWrap(True)
             note.setObjectName("muted")
-            layout.addWidget(note)
-        no_money = QLabel(tr(lang, "token_no_money"))
-        no_money.setWordWrap(True)
-        no_money.setObjectName("muted")
-        layout.addWidget(no_money)
+            self._body_layout.addWidget(note)
 
-        close_btn = QPushButton(tr(lang, "close_plain"))
-        close_btn.setObjectName("primary")
-        close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignRight)
+    def _handle_reset(self) -> None:
+        if self._on_reset is None:
+            return
+        box = QMessageBox(self)
+        box.setStyleSheet(build_dialog_stylesheet(self._theme))
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr(self._lang, "token_reset_confirm_title"))
+        box.setText(tr(self._lang, "token_reset_confirm_msg"))
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+        )
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        fresh_agg = self._on_reset()
+        self._render_body(fresh_agg)
+        self.adjustSize()
 
     @staticmethod
     def _add_section(layout, lang, theme, title_key, buckets, names) -> None:
@@ -1436,8 +1492,15 @@ class SubtitleOverlayWindow(QWidget):
     def _open_token_dashboard(self) -> None:
         session_id = self._session_id or self._last_session_id
         aggregate = self.usage.aggregate(session_id=session_id)
+
+        def _do_reset() -> dict:
+            self.usage.reset()
+            self._refresh_usage_bar()
+            return self.usage.aggregate(session_id=session_id)
+
         dlg = TokenDashboardDialog(
-            self, lang=self.ui_lang, theme=self.theme, aggregate=aggregate)
+            self, lang=self.ui_lang, theme=self.theme,
+            aggregate=aggregate, on_reset=_do_reset)
         dlg.exec()
 
     # ------------------------------------------------------------ warnings

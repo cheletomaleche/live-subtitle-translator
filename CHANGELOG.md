@@ -1,5 +1,9 @@
 # Changelog / 版本紀錄
 
+## v1.5.7 (2026-12-24)
+- EN: Added **🗑 Reset usage** button (with confirmation dialog) in Token Usage Dashboard to clear local `usage_stats.json` and refresh both the dashboard and live usage bar immediately. Added Windows SmartScreen unblock/run-anyway guide in `README.md`.
+- 繁中：於 Token 額度 Dashboard 新增 **「🗑 重置紀錄」** 按鈕（含二次確認視窗），可一鍵清空本機 `usage_stats.json` 並即時歸零 Dashboard 與通話小窗即時用量條；於 `README.md` 補齊 Windows SmartScreen 繼續執行教學。
+
 ## v1.5.6 (2026-12-23)
 - EN: Warning alert dialogs for missing/invalid API keys and all runtime anomalies: clicking ▶ Start without an API key (or with a malformed/multi-line key) now pops up a clear warning dialog with a one-click "Open ⚙ Settings" button before starting; saving a malformed key in Settings warns immediately; all runtime backend/audio/connection errors, prolonged silence/mute warnings, AI meeting minutes fallback errors, file export/autosave failures, and uncaught main/thread exceptions now surface sanitized warning dialogs (with anti-spam deduplication/cooldown and automatic masking of `AIza`/`sk-`/`AQ.` keys).
 - 繁中：補齊未填寫 API Key 與全系統異常警告彈窗：未填入 API Key（或格式異常／誤貼多行文字）按下「▶ 開始」時會跳出明確警告視窗並提供一鍵「前往 ⚙ 設定」；設定視窗按儲存時也會即時檢查金鑰格式；所有執行期連線／音訊／權限異常、長時間無音訊警告、AI 會議紀要降級異常、匯出／自動存檔失敗，以及未捕捉的主執行緒／背景執行緒例外，皆會自動遮蔽金鑰（含 `AIza`/`sk-`/`AQ.`）並跳出防洗版警告彈窗提醒。

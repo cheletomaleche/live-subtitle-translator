@@ -186,3 +186,9 @@ class UsageStats:
 
     def session_bucket(self, session_id: str) -> dict:
         return self.aggregate(session_id=session_id)["session"]
+
+    def reset(self) -> None:
+        """Clear all locally recorded token usage entries and persist."""
+        with self._lock:
+            self.entries.clear()
+            self._save_locked()

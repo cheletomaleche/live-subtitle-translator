@@ -153,6 +153,22 @@ def test_minutes_usage_callback():
     assert events[0]["input_text"] and events[0]["output_text"]
 
 
+def test_reset_clears_and_persists():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "usage_stats.json"
+        stats = UsageStats(path)
+        stats.record(feature="translation", provider="gemini", model="m1",
+                     input_tokens=500, output_tokens=200, session_id="s1")
+        assert stats.aggregate(session_id="s1")["total"]["calls"] == 1
+        stats.reset()
+        assert stats.entries == []
+        agg = stats.aggregate(session_id="s1")
+        assert agg["total"]["calls"] == 0
+        assert agg["total"]["input_tokens"] == 0
+        assert agg["by_model"] == {}
+        assert UsageStats(path).entries == []
+
+
 if __name__ == "__main__":
     test_estimate_tokens()
     test_record_and_persist()
@@ -161,4 +177,5 @@ if __name__ == "__main__":
     test_no_money_fields_anywhere()
     test_corrupt_file_is_tolerated()
     test_minutes_usage_callback()
+    test_reset_clears_and_persists()
     print("all tests passed")

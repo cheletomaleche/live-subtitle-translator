@@ -321,6 +321,21 @@ def build_dialog_stylesheet(theme: Theme) -> str:
         font-weight: 700;
     }}
     QPushButton#primary:hover {{ color: {t.on_accent}; }}
+    QPushButton#danger_outline {{
+        background-color: {t.surface};
+        color: {t.danger};
+        border: 1.5px solid {t.danger};
+        font-weight: 700;
+    }}
+    QPushButton#danger_outline:hover {{
+        background-color: {t.danger};
+        color: #ffffff;
+    }}
+    QPushButton:disabled {{
+        background-color: {t.surface_alt};
+        color: {t.muted};
+        border-color: {t.border};
+    }}
     QFrame#card, QWidget#card {{
         background-color: {t.surface};
         border: 1.5px solid {t.border};
