@@ -57,17 +57,17 @@ Switch UI language, translation target, AI provider/model, mute-proof app audio 
 #### Option A: Download from GitHub Releases (Recommended)
 
 1. Go to the **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** page and download either:
-   - **`LiveMeetingTranslator.exe`** — standalone Windows executable (no Python required), or
+   - **`LiveMeetingTranslator-v1.5.7.exe`** — standalone Windows executable (no Python required), or
    - **`live-subtitle-translator-v1.5.7-package.zip`** — portable package with one-click `start_translator.bat`.
-2. Double-click `LiveMeetingTranslator.exe` (or unzip and double-click `start_translator.bat`), then follow **Step 3** below to enter your API key.
+2. Double-click `LiveMeetingTranslator-v1.5.7.exe` (or unzip and double-click `start_translator.bat`), then follow **Step 3** below to enter your API key.
 
 > [!NOTE]
 > **Windows SmartScreen ("Windows protected your PC" / "Unknown publisher")**
-> Because `LiveMeetingTranslator.exe` is an unsigned open-source build compiled publicly via [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions), Windows Defender SmartScreen will warn on first launch. To continue running:
+> Because `LiveMeetingTranslator-v1.5.7.exe` is an unsigned open-source build compiled publicly via [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions), Windows Defender SmartScreen will warn on first launch. To continue running:
 > 1. Click **More info** (其他資訊) on the warning popup.
 > 2. Click **Run anyway** (仍要執行).
 >
-> *(Alternatively, right-click `LiveMeetingTranslator.exe` → **Properties** → check **Unblock** → **OK**, or run directly from the readable Python source in the `.zip` package.)*
+> *(Alternatively, right-click `LiveMeetingTranslator-v1.5.7.exe` → **Properties** → check **Unblock** → **OK**, or run directly from the readable Python source in the `.zip` package.)*
 
 #### Option B: Run from Python Source
 
@@ -175,17 +175,17 @@ This open-source executable is built transparently by GitHub Actions without a p
 #### 方式 A：直接從 GitHub Releases 下載（推薦）
 
 1. 前往右側 **[Releases](https://github.com/cheletomaleche/live-subtitle-translator/releases)** 頁面下載以下任一版本：
-   - **`LiveMeetingTranslator.exe`** — 免安裝 Windows 單一執行檔（不需安裝 Python），或
+   - **`LiveMeetingTranslator-v1.5.7.exe`** — 免安裝 Windows 單一執行檔（不需安裝 Python），或
    - **`live-subtitle-translator-v1.5.7-package.zip`** — 可攜安裝壓縮包（解壓後雙擊 `start_translator.bat` 一鍵啟動）。
 2. 啟動後依照下方 **步驟 3** 輸入你的 API Key 即可開始使用。
 
 > [!NOTE]
 > **Windows SmartScreen 警告（「Windows 已保護您的電腦」／「不明的發行者」）**
-> 由於 `LiveMeetingTranslator.exe` 是透過 [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions) 公開編譯的開源執行檔，未購買付費商業程式碼簽章憑證，首次執行時 Windows 會跳出保護提示。請依以下步驟繼續執行：
+> 由於 `LiveMeetingTranslator-v1.5.7.exe` 是透過 [GitHub Actions](https://github.com/cheletomaleche/live-subtitle-translator/actions) 公開編譯的開源執行檔，未購買付費商業程式碼簽章憑證，首次執行時 Windows 會跳出保護提示。請依以下步驟繼續執行：
 > 1. 在藍色警告視窗中點擊 **「其他資訊」（More info）**。
 > 2. 點擊下方出現的 **「仍要執行」（Run anyway）** 即可正常開啟。
 >
-> *（若希望永久解除提示：對 `LiveMeetingTranslator.exe` 按右鍵 → **內容** → 勾選最下方的 **解除封鎖** → **確定**；或改用可攜 `.zip` 原始碼版直接執行 `start_translator.bat`。）*
+> *（若希望永久解除提示：對 `LiveMeetingTranslator-v1.5.7.exe` 按右鍵 → **內容** → 勾選最下方的 **解除封鎖** → **確定**；或改用可攜 `.zip` 原始碼版直接執行 `start_translator.bat`。）*
 
 #### 方式 B：從 Python 原始碼執行
 
